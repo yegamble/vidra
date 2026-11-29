@@ -166,6 +166,26 @@ class StaticGateTest(unittest.TestCase):
           }});'''
         self.assertEqual(findings(files, routes_yaml(('GET', path))), {'endpoint:GET:' + path})
 
+    def test_cached_expression_bodied_export_resolves_and_still_requires_a_call(self):
+        files = fixture()
+        path = '/api/v1/pages'
+        files['lib/site-pages.server.ts'] = f'''import {{ cache }} from "react";
+          import {{ serverJson }} from "@/lib/server-json";
+          export const getSitePageMenu = cache(async () =>
+            (await serverJson<MenuEntry[]>("{path}", {{ freshness: {{ revalidateSeconds: 60 }} }})) ?? [],
+          );'''
+        files['lib/server-json.ts'] = 'export async function serverJson(path, options) { return fetch(path); }'
+        files.pop('components/Widget.tsx', None)
+        for call in ('await getSitePageMenu();', ''):
+            with self.subTest(call=call):
+                files['app/page.tsx'] = f'''import {{ getSitePageMenu }} from "@/lib/site-pages.server";
+                  export default async function Page() {{ {call} return null; }}'''
+                expected = set() if call else {'endpoint:GET:' + path}
+                self.assertEqual(findings(files, routes_yaml(('GET', path))), expected)
+
+    def test_reference_playback_bytes_are_player_transport(self):
+        self.assertIn(('GET', '/api/v1/videos/{}/ipfs-reference/{}/{}'), gate.BACKEND_ONLY_PATHS)
+
     def test_dynamic_scope_dispatch_requires_the_requested_member_call(self):
         files = fixture()
         paths = ['/api/v1/admin/watched-word-lists', '/api/v1/me/watched-word-lists']
