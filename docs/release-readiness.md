@@ -4,8 +4,7 @@ Current qualification date: **2026-11-13**. **Production verdict: NO-GO.**
 v0.7.20 is published at core/search schemas **189/21**; its artifact preflight is
 green and three hosted synthetic drills passed. One planned lane did not run, and
 the operational and product completion gates remain open. Nothing in the v0.7.20
-entry deployed anything; v0.7.20 has run on the SizeTube beta since 2026-11-12, as
-the [cutover checklist](sizetube-cutover-checklist.md) records, and that deployment
+entry deployed anything; v0.7.20 has run on a private beta since 2026-11-12, and that deployment
 is not qualification evidence here.
 
 This record limits each acceptance claim to its named revisions and evidence.

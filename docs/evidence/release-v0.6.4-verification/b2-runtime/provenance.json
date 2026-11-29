@@ -2,7 +2,7 @@
   "status": "PASS_BOUNDED_B2_MILESTONE",
   "authorization": "User explicitly approved transfer of the seven-day single-bucket test key to 159.203.118.182 after the initial review rejection; beta reset/rebuild already authorized.",
   "historical_preparation": "preparation.json",
-  "historical_preparation_sha256": "68c768934986331986ed12f72b0cc8e534bb24399c40390dffb7eaf265263d87",
+  "historical_preparation_sha256": "7b4621b50fe7ce337159797fb7862c749f414a13a87086ea51a92cc8ce3b47d3",
   "test_host": {
     "id": 599531580,
     "name": "vidra-beta-v064-b2-acceptance",
@@ -231,7 +231,7 @@
     "python_log_sha256": "7aa72a5eb9721a4b73e8a57c596e3aeedc62f5d77225bd822c764e6305c1a715"
   },
   "storage": "Private SSE-B2 test bucket only, with provider-verified single-bucket key; no existing bucket object/policy changes.",
-  "excluded_resources": "All Sizetube live/backup buckets and production hosts; retained A36 bucket and shared lab data; previous native local-pass host.",
+  "excluded_resources": "All production live/backup buckets and production hosts; retained A36 bucket and shared lab data; previous native local-pass host.",
   "delivery_scope": "Canonical B2 media, proxied through the Vidra API. Presigned/CDN delivery, version-retention billing, destructive GC and recovery not certified.",
   "worker_topology": "Released default: inline workers in API process; optional separate worker profile was not selected. No claim of a split-worker resilience test.",
   "release_verdict": "NO-GO; bounded native local and B2 runtime milestones only.",
