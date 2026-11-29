@@ -55,6 +55,9 @@ for _path in (
     '/api/v1/videos/{}/download/webm', '/api/v1/videos/{}/hls/master.m3u8',
     '/api/v1/videos/{}/hls/{}/index.m3u8', '/api/v1/videos/{}/hls/{}/{}',
     '/api/v1/live/{}/hls/master.m3u8', '/api/v1/live/{}/hls/{}',
+    # The approved same-origin IPFS reference source: a playback session names
+    # the playlist URL and the player follows its relative links.
+    '/api/v1/videos/{}/ipfs-reference/{}/{}',
 ):
     BACKEND_ONLY_PATHS[('GET', _path)] = 'HTML media element / HLS player / direct anchor byte transport'
 for _path in (
@@ -404,14 +407,22 @@ def function_bodies(ts):
                 continue
             if [t.value for t in ts[i + 3:i + 6]] != ['=', 'cache', '(']:
                 continue
-            args, _ = groups(ts, i + 5)
+            args, close = groups(ts, i + 5)
+            if len(args) == 2 and not args[1]:
+                args.pop()  # a trailing comma after the callback is not a second argument
             if len(args) == 1:
                 callback = args[0]
                 arrow = next((j for j, t in enumerate(callback) if t.value == '=>'), None)
-                if arrow is not None and callback[arrow + 1:arrow + 2] == [Token('{')]:
-                    start = i + 7 + arrow
+                if arrow is None:
+                    continue
+                start = i + 7 + arrow
+                if callback[arrow + 1:arrow + 2] == [Token('{')]:
                     _, end = groups(ts, start)
-                    bodies[ts[i + 2].value] = (execution(start, end), True)
+                else:
+                    # `cache(async () => (await serverJson(...)) ?? [])`: the
+                    # body is the expression up to cache's own closing paren.
+                    end = close - 1
+                bodies[ts[i + 2].value] = (execution(start, end), True)
     return bodies
 
 
