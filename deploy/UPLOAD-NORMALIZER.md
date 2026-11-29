@@ -4,7 +4,7 @@ With core migration 0196, a creator can submit a resumable upload up to **21,474
 
 ## Verify the release on the operator machine
 
-Use the official release record and a passing [release preflight](./release-preflight.py). Set `RELEASE_RECORD` to the reviewed record and `PREFLIGHT` to the preflight's absolute output directory. The release record can be obtained after publication. The following commands target the official SizeTube/Vidra repositories and require `gh`, `jq` and `sha256sum`.
+Use the official release record and a passing [release preflight](./release-preflight.py). Set `RELEASE_RECORD` to the reviewed record and `PREFLIGHT` to the preflight's absolute output directory. The release record can be obtained after publication. The following commands target the official Vidra repositories and require `gh`, `jq` and `sha256sum`.
 
 ```bash
 set -euo pipefail

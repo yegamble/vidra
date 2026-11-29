@@ -57,7 +57,7 @@ class B2AcceptanceTests(unittest.TestCase):
         services['worker'] = {'environment': env.copy()}
         validate_runtime_config(services, SPEC, credentials)
         for service in ('api', 'worker'):
-            for key, wrong in [('STORAGE_BACKEND', 'local'), ('STORAGE_S3_BUCKET', 'sizetube'),
+            for key, wrong in [('STORAGE_BACKEND', 'local'), ('STORAGE_S3_BUCKET', 'exampletube'),
                                ('STORAGE_S3_SECRET_KEY', 'different-key')]:
                 bad = copy.deepcopy(services); bad[service]['environment'][key] = wrong
                 with self.subTest(service=service, key=key), self.assertRaises(ValueError):
@@ -67,18 +67,22 @@ class B2AcceptanceTests(unittest.TestCase):
 
     def test_shared_historical_or_secret_bearing_spec_refused(self):
         validate_spec(SPEC, 'v0.6.4')
-        for change in ({'bucket': 'sizetube'}, {'bucket': 'sizetube-backup'},
+        for change in ({'bucket': 'exampletube'}, {'bucket': 'exampletube-backup'},
                        {'bucket': 'vidra-acceptance-20260905-a36'},
-                       {'bucket': 'vidra-acceptance-v064-20260911-sizetube'},
+                       {'bucket': 'vidra-acceptance-v064-20260911-exampletube'},
                        {'secret_key': 'not-public'}, {'endpoint': 's3.attacker.example'},
                        {'bucket_id': '../other'}):
-            with self.subTest(change=change), self.assertRaises(ValueError):
+            with self.subTest(change=change), self.assertRaises(ValueError), \
+                    patch.dict('os.environ', {'ACCEPTANCE_FORBIDDEN_BUCKET_WORDS': 'other, exampletube'}):
                 validate_spec(dict(SPEC, **change), 'v0.6.4')
+        # Unset, the word list forbids nothing: the naming rule alone decides.
+        with patch.dict('os.environ', {'ACCEPTANCE_FORBIDDEN_BUCKET_WORDS': ''}):
+            validate_spec(dict(SPEC, bucket='vidra-acceptance-v064-20260911-exampletube'), 'v0.6.4')
 
     def test_provider_scope_must_be_exact_not_account_wide_or_multiple(self):
         validate_scope(SPEC, authorization(), 'v0.6.4')
         for buckets in (None, [], [{'id': 'b' * 24, 'name': SPEC['bucket']}],
-                        [{'id': SPEC['bucket_id'], 'name': 'sizetube'}],
+                        [{'id': SPEC['bucket_id'], 'name': 'exampletube'}],
                         authorization()['allowed']['buckets'] * 2):
             with self.subTest(buckets=buckets), self.assertRaises(ValueError):
                 auth = authorization(); auth['allowed']['buckets'] = buckets

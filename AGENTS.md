@@ -156,6 +156,13 @@ behind it.
    `*.env.example` files are committed. Never commit `.env.bak` files either.
 7. Do not touch `.github/workflows` or bump pinned image digests/versions
    unless that is the task.
+8. **Never name a real deployment.** No file, commit message, branch
+   name, tag, PR title or PR body in this repo may name a real instance, its
+   domains, hosts, buckets, operator, or the kind of content it carries. Write
+   `example.com`, `ExampleTube`, "a private beta", "the production instance".
+   Operator records for a specific deployment live in a private repo, never
+   here: this repo is public and every such name becomes a permanent, searchable
+   link between the software and the people running it.
 
 ## Git hygiene — finished means merged (all agents / AI tools)
 

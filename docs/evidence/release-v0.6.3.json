@@ -194,7 +194,7 @@
   },
 
   "search_and_playback": {
-   "search": "GET /api/v1/videos/search?q=giantess&limit=3 -> 200 with real ranked results (the response's key is `videos`); a broader query reported total 12051",
+   "search": "GET /api/v1/videos/search?q=example&limit=3 -> 200 with real ranked results (the response's key is `videos`); a broader query reported total 12051",
    "video_list": "GET /api/v1/videos?limit=3 -> 200, total 13528, each item carrying its stored 11-character short_code",
    "playback": "the master playlist, a 1080 variant playlist (34419B, EXT-X-VERSION:7 CMAF with EXT-X-MAP byte ranges) and a real 64 KiB media range all served"
   },
