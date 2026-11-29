@@ -18,7 +18,7 @@ PeerTube videos made private stayed listed on vidra.
 | Edge | `caddy:2.11.9-alpine`, internal CA minted per run; vidra behind the shipped `deploy/Caddyfile` with only its site address changed |
 | Host | Docker Desktop on macOS arm64, 7.9 GiB; the running lab held about 1.1 GiB resident when sampled mid-run (image build not included) |
 | Runs | Four full runs. The table is the fourth (18:51–19:01 UTC), whose logs every excerpt below is cut from. Runs two and three are cited once each, where they differ |
-| Not touched | beta.example, beta.beta.example, any workflow, any vidra-core source |
+| Not touched | any production or beta host, any workflow, any vidra-core source |
 
 **One deviation from the plan.** The plan asks for `VIDRA_ENV=staging`.
 vidra-core refuses to boot with it:

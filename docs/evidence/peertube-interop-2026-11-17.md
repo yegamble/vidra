@@ -27,7 +27,7 @@ found today and is **not** fixed here; see
 | Lab | as on 2026-11-16, plus `LAB_VIDRA_CORE_DIR`, which builds vidra's api from another vidra-core tree, and the lab's own image tag (`vidra-core-api:ptinterop-lab`) |
 | Host | Docker Desktop on macOS arm64, 7.9 GiB |
 | Runs | Five full runs today, control included each time: one per fix as it was written, then the combined branch. The tables are the combined run (06:25–06:32 UTC); every log excerpt is cut from it unless it says otherwise |
-| Not touched | beta.example, beta.beta.example, any workflow, federation settings anywhere outside the lab |
+| Not touched | any production or beta host, any workflow, federation settings anywhere outside the lab |
 
 ## Control
 

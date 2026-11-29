@@ -3,7 +3,7 @@
   "recorded_at": 1789099147.321954,
   "candidate_manifest_sha256": "d07ab79eb005fae705c4d56a33e61e4ad2cd9a95cdc36c4f1387d3d6d938de17",
   "harness_revision": "c589d3d9dc3f07bfe01898f3b16c84da424a69c6",
-  "user_requirement": "Backblaze B2 test media only; no access or changes to any betasite live/backup bucket.",
+  "user_requirement": "Backblaze B2 test media only; no access or changes to any production live/backup bucket.",
   "isolation": {
     "provider": "Backblaze B2",
     "bucket": "vidra-acceptance-v064-20260911-media",
@@ -66,7 +66,7 @@
   },
   "key_lifetime_seconds": 604800,
   "existing_buckets_accessed": false,
-  "excluded_resources": "All existing buckets, including betasite live/backup and retained vidra-acceptance-20260905-a36 recovery evidence.",
+  "excluded_resources": "All existing buckets, including production live/backup and retained vidra-acceptance-20260905-a36 recovery evidence.",
   "test_host": {
     "id": 599531580,
     "name": "vidra-beta-v064-b2-acceptance",

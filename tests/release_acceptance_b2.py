@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import os
 import re
 import subprocess
 import time
@@ -29,7 +30,12 @@ def validate_spec(spec, tag):
     require(set(spec) == {'bucket', 'bucket_id', 'region', 'endpoint'}, 'bucket spec must contain only nonsecret fields')
     require(re.fullmatch(rf'vidra-acceptance-{bucket_label(tag)}-[0-9]{{8}}-[a-z0-9-]+', spec['bucket']) is not None,
             f'requires a new dedicated {tag} acceptance bucket; existing/shared buckets forbidden')
-    require('betasite' not in spec['bucket'], 'betasite buckets are forbidden')
+    # The naming rule above already refuses every live bucket. This is the
+    # operator's second opinion against a drill bucket NAMED after one: a
+    # comma-separated list of words that must never appear, kept in the host's
+    # environment because a production bucket name does not belong in this repo.
+    for word in filter(None, (w.strip() for w in os.environ.get('ACCEPTANCE_FORBIDDEN_BUCKET_WORDS', '').split(','))):
+        require(word not in spec['bucket'], 'bucket name contains an operator-forbidden word')
     require(re.fullmatch(r'[0-9a-f]{24}', spec['bucket_id']) is not None, 'invalid test bucket ID')
     require(re.fullmatch(r'[a-z]{2}-[a-z]+-[0-9]{3}', spec['region']) is not None, 'invalid B2 region')
     require(spec['endpoint'] == f's3.{spec["region"]}.backblazeb2.com', 'requires regional B2 TLS endpoint')
