@@ -2017,12 +2017,13 @@ snapshot instead. If media matters more than that, the answer is
   OTel without `OTEL_EXPORTER_OTLP_ENDPOINT` is a **hard boot failure**.
 - **Slow queries:** the production overlay loads `pg_stat_statements`, so
   Postgres keeps per-statement call counts and timings (statement text is
-  normalized — constants become `$1`, `$2` … — so no row values are stored).
-  The module being loaded is not enough to read it; create the view once per
-  database, as the database owner:
+  normalized — constants in queries become `$1`, `$2` …). This applies to the
+  bundled Postgres only; an external database needs the module loaded on its
+  own server. The module being loaded is not enough to read it; create the
+  view once per database, as the database owner:
 
   ```
-  docker compose … exec postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+  ./deploy/compose.sh exec postgres psql -U vidra -d vidra \
     -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements'
   ```
 
