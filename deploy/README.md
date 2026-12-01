@@ -2015,6 +2015,27 @@ snapshot instead. If media matters more than that, the answer is
   keep distinct service names (`OTEL_SERVICE_NAME` vs
   `FRONTEND_OTEL_SERVICE_NAME`) so their spans stay distinguishable. Enabling
   OTel without `OTEL_EXPORTER_OTLP_ENDPOINT` is a **hard boot failure**.
+- **Slow queries:** the production overlay loads `pg_stat_statements`, so
+  Postgres keeps per-statement call counts and timings (statement text is
+  normalized — constants become `$1`, `$2` … — so no row values are stored).
+  The module being loaded is not enough to read it; create the view once per
+  database, as the database owner:
+
+  ```
+  docker compose … exec postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+    -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements'
+  ```
+
+  Then, for the statements that cost the most in total:
+
+  ```
+  SELECT calls, round(total_exec_time) AS total_ms,
+         round(mean_exec_time::numeric, 1) AS mean_ms, left(query, 100) AS query
+  FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 20;
+  ```
+
+  Counters accumulate since the last server start or
+  `SELECT pg_stat_statements_reset()`; reset before measuring a change.
 
 ---
 
