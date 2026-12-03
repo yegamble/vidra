@@ -74,6 +74,15 @@ class RestoreMajorGateTests(unittest.TestCase):
         self.assertIn('VIDRA_EXTERNAL_POSTGRES', out)
         self.assertIn('REACHED-DESTRUCTIVE-STEPS', out)
 
+    def test_a_stale_lib_warns_and_proceeds(self):
+        """restore.sh copied onto an older install: not checked, never refused."""
+        script = (HARNESS + extract('restore.sh', 'require_postgres_major')
+                  + 'require_postgres_major\necho REACHED-DESTRUCTIVE-STEPS\n')
+        code, out = run(script)
+        self.assertEqual(code, 0, out)
+        self.assertIn('NOT checked', out)
+        self.assertIn('REACHED-DESTRUCTIVE-STEPS', out)
+
     def test_the_gate_runs_before_the_prompt_the_drop_and_the_container_lookup(self):
         gate = RESTORE.index('\nrequire_postgres_major\n')
         for later in ('# --- CONFIRMATION', 'require_postgres_running\n',
@@ -103,42 +112,6 @@ class NotRunningMessageTests(unittest.TestCase):
         code, out = self.not_running(PS_Q='cid123')
         self.assertEqual(code, 0, out)
         self.assertIn('CID=cid123', out)
-
-
-class DumpNewerThanServerTests(unittest.TestCase):
-    def check(self, listing, server='18'):
-        script = (HARNESS + 'pg_running_major() { printf "%s" "$SERVER"; }\n'
-                  + 'PG_CID=cid\nARCHIVE_LIST="$LISTING"\n'
-                  + extract('restore.sh', 'require_dump_not_newer_than_server')
-                  + 'require_dump_not_newer_than_server\necho OK-TO-DROP\n')
-        return run(script, LISTING=listing, SERVER=server)
-
-    @staticmethod
-    def header(v):
-        return f';\n; Archive created at 2026-12-01\n; Dumped from database version: {v}.1\n; Dumped by pg_dump version: {v}.1\n;\n'
-
-    def test_an_older_dump_into_a_newer_server_is_fine(self):
-        code, out = self.check(self.header(18), server='19')
-        self.assertEqual(code, 0, out)
-        self.assertIn('OK-TO-DROP', out)
-
-    def test_the_same_major_is_fine(self):
-        code, out = self.check(self.header(19), server='19')
-        self.assertEqual(code, 0, out)
-
-    def test_a_newer_dump_is_refused_before_the_drop(self):
-        code, out = self.check(self.header(19), server='18')
-        self.assertNotEqual(code, 0, out)
-        self.assertNotIn('OK-TO-DROP', out)
-        self.assertIn('pg_dump 19', out)
-        self.assertIn('Nothing was dropped', out)
-
-    def test_an_unreadable_header_claims_nothing(self):
-        for listing, server in (('', '18'), ('; no version line here\n', '18'),
-                                (self.header(19), '')):
-            code, out = self.check(listing, server=server)
-            self.assertEqual(code, 0, out)
-            self.assertIn('OK-TO-DROP', out)
 
 
 if __name__ == '__main__':

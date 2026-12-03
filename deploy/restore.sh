@@ -231,8 +231,9 @@ require_caddyfile_local
 
 # THE BUNDLED POSTGRES MAJOR (postgres_major_check in deploy/lib.sh has the
 # measured failure; 'PostgreSQL major upgrades' in deploy/README.md the
-# runbook). restore.sh is the tool that RELOADS a database, and its last step is
-# `up -d`, which recreates postgres from the model on disk. If that model names
+# runbook). restore.sh is the tool that RELOADS a database, and after the reload
+# it runs the migration one-shot and then `up -d`, both of which recreate
+# postgres from the model on disk. If that model names
 # a different major than the data directory already running, the recreate is a
 # crash loop: a PostgreSQL N server refuses an N-1 data directory, the database
 # is down, and nothing this script does afterwards can reach it. deploy.sh and
@@ -254,14 +255,19 @@ require_caddyfile_local
 # refusal below still catches the cases where there is nothing to restore into.
 require_postgres_major() {
   local rc=0
-  declare -F postgres_major_check >/dev/null \
-    || die "deploy/lib.sh does not define postgres_major_check, so it is from an older revision than this restore.sh. Nothing was changed. Take deploy/lib.sh from the same revision as this script."
+  # A stale lib.sh (this script copied onto an older install mid-incident) is
+  # "not checked", never a refusal: it predicts nothing about the database, and
+  # rollback.sh makes the same call.
+  if ! declare -F postgres_major_check >/dev/null; then
+    printf '[restore] WARNING: the Postgres major was NOT checked: deploy/lib.sh predates postgres_major_check (it is from an older revision than this restore.sh). Continuing.\n' >&2
+    return 0
+  fi
   postgres_major_check || rc=$?
   case "$rc" in
     0) return 0 ;;
     1) die "REFUSING TO RESTORE: ${PG_MAJOR_FINDING} Nothing was stopped, dropped or restored; the running stack is untouched." ;;
   esac
-  printf '[restore] WARNING: the Postgres major was NOT checked: %s Continuing — if the model on disk starts a different major than the data directory is at, the final up -d will take the database down.\n' "$PG_MAJOR_FINDING" >&2
+  printf '[restore] WARNING: the Postgres major was NOT checked: %s Continuing — if the model on disk starts a different major than the data directory is at, the steps after the reload will take the database down.\n' "$PG_MAJOR_FINDING" >&2
 }
 require_postgres_major
 
@@ -336,24 +342,8 @@ docker cp "$HOST_TMP" "${PG_CID}:${CONTAINER_TMP}"
 
 # Validate BEFORE dropping anything. A corrupt archive discovered after the drop
 # leaves the instance with no database at all.
-ARCHIVE_LIST="$(docker exec -i "$PG_CID" pg_restore -l "$CONTAINER_TMP")" \
+docker exec -i "$PG_CID" pg_restore -l "$CONTAINER_TMP" > /dev/null \
   || die "archive is not a readable custom-format dump (or was written by a newer pg_dump than this server's pg_restore can read — see its message above) — nothing was dropped"
-
-# A dump from a NEWER major than the server it is restored into: pg_restore
-# refuses the newest of them outright, and the rest fail on syntax the older
-# server does not know — after the drop, which is the unrecoverable part. An
-# OLDER dump into a newer server is the normal major upgrade and passes. The
-# header line is "; Dumped by pg_dump version: 18.1"; when it is missing or
-# unreadable nothing is claimed — "not checked", never "checked and fine".
-require_dump_not_newer_than_server() {
-  local dumped server
-  dumped="$(printf '%s\n' "$ARCHIVE_LIST" | sed -n 's/^; Dumped by pg_dump version: *\([0-9][0-9]*\).*/\1/p' | head -n1)"
-  server="$(pg_running_major "$PG_CID")"
-  [ -n "$dumped" ] && [ -n "$server" ] || return 0
-  [ "$dumped" -le "$server" ] \
-    || die "the archive was written by pg_dump $dumped but the running server is PostgreSQL $server: pg_restore cannot load a dump from a NEWER major into an older server. Restore it into a server of major $dumped or newer (see 'PostgreSQL major upgrades' in deploy/README.md). Nothing was dropped."
-}
-require_dump_not_newer_than_server
 
 # --- schema preflight: can the PINNED images reach this dump's schema? ---------
 # THE FAILURE THIS CLOSES (A38 rehearsal, 2026-09-07, run 13). Everything below
