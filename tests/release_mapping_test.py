@@ -1173,6 +1173,8 @@ case "$*" in
   "compose version --short") echo v2.30.0 ;;
   *" ps -q postgres") echo pgcid ;;
   "exec -i pgcid psql"*) echo ' 146 | f' ;;
+  "exec pgcid sh -c"*) echo 18 ;;
+  *" config --format json") echo '{"services":{"postgres":{"image":"postgres:18-alpine"}}}' ;;
 esac
 exit 0
 '''
