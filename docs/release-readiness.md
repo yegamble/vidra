@@ -413,9 +413,10 @@ v0.6.6 may be carried onto them (below). Overall verdict stays **NO-GO**.
     source**, not released images or pinned digests — stack coverage, never
     release qualification; **local storage**, no S3, CDN, presign or
     federation; and **no degraded-dependency coverage** — it boots
-    vidra-search healthy *before* the api precisely so it does not hit the
-    ordering defect vidra-core#267 above, so a green says nothing about
-    recovery from a search outage. It is **not required for merge**, and one
+    vidra-search healthy *before* the api, a choice made to avoid the
+    ordering defect vidra-core#267 (fixed in vidra-core v0.7.44, below); the
+    lane still does not exercise a search outage, so a green says nothing
+    about recovery from one. It is **not required for merge**, and one
     green run is not a flake history: promotion is a separate, diff-visible
     decision and is deliberately not taken.
   - **"The newest release's record is not inside its own bundle, so a wrong
@@ -475,7 +476,8 @@ v0.6.6 may be carried onto them (below). Overall verdict stays **NO-GO**.
   less than the release contains; (4) the **backend-backed e2e suite** and the
   **iOS/browser matrix**. This is an ordering, not a commitment: none of it is
   scheduled, and none of it is authorised.
-- **Defects found while preparing acceptance — four, all OPEN.** None was
+- **Defects found while preparing acceptance — four; each entry states its
+  own status.** None was
   found by a drill; each surfaced while making the tooling above accept a
   core-only release.
   - [yegamble/vidra#242](https://github.com/yegamble/vidra/issues/242) —
@@ -498,6 +500,11 @@ v0.6.6 may be carried onto them (below). Overall verdict stays **NO-GO**.
     by later ones, and the delayed `reconcile.end` then suppresses a freshly
     published video as `reconcile_orphan`, hiding it from search until the
     24 h sweep with nothing dead-lettered.
+    *2026-12-03: FIXED in vidra-core v0.7.44 (vidra-core#689, migration 0197):
+    the drain claims in id order and a failed delivery holds the events
+    behind it, except a payload the receiver rejected. Proven by core's
+    integration tests only — no search-outage drill was run, and no lane in
+    this repo exercises one.*
   - **`deploy/rollback.sh <tag>` still writes one tag for all three
     services**, so rolling back *to* a core-only release pins a
     `vidra-user:v0.7.5` that does not exist and fails at the pull with the
