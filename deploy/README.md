@@ -1460,12 +1460,14 @@ ASIDE="${VOL}_pg${OLD}"
 
 # 4. Copy the old data directory aside, VERIFY THE COPY, and only then remove
 #    the original. Pasted as-is this is safe: the removal runs only if the copy
-#    succeeded, the copy's PG_VERSION prints the old major, AND both volumes
+#    succeeded, the copy's PG_VERSION prints the old major (`find`, because the
+#    file sits at the volume root or under <major>/docker/ depending on the
+#    image's layout), AND both volumes
 #    hold the same number of bytes; any failure stops here with the live volume
 #    untouched.
 docker volume create "$ASIDE" &&
 docker run --rm -v "$VOL":/from:ro -v "$ASIDE":/to alpine cp -a /from/. /to/ &&
-[ "$(docker run --rm -v "$ASIDE":/to:ro alpine cat /to/PG_VERSION)" = "$OLD" ] &&
+[ "$(docker run --rm -v "$ASIDE":/to:ro alpine find /to -maxdepth 3 -name PG_VERSION -exec cat {} +)" = "$OLD" ] &&
 [ "$(docker run --rm -v "$VOL":/d:ro alpine du -s /d | cut -f1)" = "$(docker run --rm -v "$ASIDE":/d:ro alpine du -s /d | cut -f1)" ] &&
 docker volume rm "$VOL" ||
 { echo "aside copy NOT verified - the live volume $VOL was left in place" >&2; false; }
