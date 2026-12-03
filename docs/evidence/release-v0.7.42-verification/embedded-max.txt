@@ -1,0 +1,8 @@
+Each one-shot ran isolated (no network, read-only root, no capabilities) by the linux/amd64 platform digest the record pins for that component, on 2026-12-03T03:13:36Z. vidra-search is the unchanged v0.7.31 image; it was run again rather than copied from the v0.7.41 evidence.
+
+vidra-core@sha256:3e8859dbf5261b97ef83f2d150c51c69c46e90c8ad742778b887a29c69c7b9a1 migrate embedded-max
+196
+
+vidra-search@sha256:d13c791280a02f7564fa9df40218d65b7ce80c6ab5aab5871e31dba1b2ff449e migrate embedded-max
+21
+
