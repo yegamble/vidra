@@ -1381,8 +1381,8 @@ image's own `PG_MAJOR` if it is already local, else the tag of an image named
 
 That last instruction matters as much as the refusal. The refused deploy left
 the running stack alone, but the **files** now describe the new major, and
-`compose.sh up` and `restore.sh` gate nothing: either would recreate postgres
-from them. Put the previous tree back first — re-unpack the previous bundle, or
+`compose.sh up` gates nothing and would recreate postgres from them (`restore.sh`
+now refuses this case itself, see below). Put the previous tree back first — re-unpack the previous bundle, or
 on a git checkout put the previous `VIDRA_*_TAG` pins back and re-run
 `deploy.sh`, which checks `vidra-core` out at the deployed tag again.
 
@@ -1416,6 +1416,15 @@ deploy also stops, and says which case it is:
   the previous release's tree back first. A volume left by a failed first
   install that holds nothing can be removed with `docker volume rm <name>` —
   that destroys whatever it holds. `warn` does not apply.
+
+`restore.sh` runs the same check before its confirmation prompt. A mismatch
+refuses (`REFUSING TO RESTORE`), because its final `up -d` would recreate
+postgres on the other major. A "cannot tell" only warns: restore is the
+recovery tool, and an unreadable version must not block it. The runbook below
+passes the check by construction — the empty volume is already running the new
+major. `restore.sh` also refuses, before the drop, a dump written by a *newer*
+`pg_dump` than the running server; an older dump into a newer server is the
+normal upgrade and is not compared.
 
 A genuine first deploy (no postgres container **and** no data volume) and
 `VIDRA_EXTERNAL_POSTGRES=true` skip the check and log that they did.
