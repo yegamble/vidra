@@ -639,7 +639,7 @@ require_postgres_major() {
   esac
 }
 require_postgres_major
-log "tags:core=$(env_get VIDRA_CORE_TAG '?') user=$(env_get VIDRA_USER_TAG '?') search=$(env_get VIDRA_SEARCH_TAG '?')"
+log "tags: core=$(env_get VIDRA_CORE_TAG '?') user=$(env_get VIDRA_USER_TAG '?') search=$(env_get VIDRA_SEARCH_TAG '?')"
 
 step "1/6 pre-deploy database dump"
 (umask 077; mkdir -p "$BACKUP_DIR")
