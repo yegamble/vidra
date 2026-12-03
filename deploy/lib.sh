@@ -927,7 +927,7 @@ postgres_major_check() {
     fi
     if [ -n "$volume" ] && docker volume inspect "$volume" >/dev/null 2>&1; then
       PG_MAJOR_UNKNOWN=orphan-volume
-      PG_MAJOR_FINDING="a postgres data volume $volume exists but there is no postgres container, so the data directory's major cannot be read; start postgres from the release that created it and re-run."
+      PG_MAJOR_FINDING="a postgres data volume $volume exists but there is no postgres container, so the data directory's major cannot be read. If this tree is still the release that created the volume (nothing newer unpacked or checked out), run './deploy/compose.sh up -d postgres', wait until it is healthy, and re-run; otherwise put the previous release's tree back first, then do that. (A volume left by a failed first install that holds nothing can instead be removed with 'docker volume rm $volume' — that destroys whatever it holds.)"
       return 2
     fi
     log "no postgres container and no data volume${volume:+ ($volume)} (first deploy on this host) — no data directory, nothing to compare. Skipping the Postgres major check."

@@ -1409,9 +1409,13 @@ deploy also stops, and says which case it is:
   the new image. `warn` does not apply.
 - **A data volume exists but there is no container** — the state
   `compose.sh down` leaves. The volume holds data on a major nothing here can
-  read without starting a server, so this is not treated as a first deploy:
-  start postgres from the release that created the volume, then re-run. `warn`
-  does not apply.
+  read without starting a server, so this is not treated as a first deploy. If
+  this tree is still the release that created the volume (nothing newer
+  unpacked or checked out), run `./deploy/compose.sh up -d postgres`, wait until
+  `./deploy/compose.sh ps postgres` shows it healthy, and re-run; otherwise put
+  the previous release's tree back first. A volume left by a failed first
+  install that holds nothing can be removed with `docker volume rm <name>` —
+  that destroys whatever it holds. `warn` does not apply.
 
 A genuine first deploy (no postgres container **and** no data volume) and
 `VIDRA_EXTERNAL_POSTGRES=true` skip the check and log that they did.
@@ -1428,14 +1432,19 @@ while — it is the fastest way back.
 It is built from `backup.sh` and `restore.sh` as they stand. Rehearse it on a
 copy of the host before you rely on it.
 
-**Downtime starts at step 3 (`down`)** and lasts until step 7 finishes; the
-restore dominates it. The aside copy in step 4 needs **free disk equal to the
-size of the data volume**, on top of the dump (`docker system df -v` lists
-volume sizes).
+**Downtime starts at step 1**, when the writers are stopped, and lasts until
+step 7 finishes; the restore dominates it. Stopping the writers *before* the
+dump is what makes the dump complete: anything written between a dump and the
+restore of that dump is silently lost. The aside copy in step 4 needs **free
+disk equal to the size of the data volume**, on top of the dump (`docker system
+df -v` lists volume sizes).
 
 ```bash
-# 1. With the tree still at the CURRENT release: a fresh dump, taken by the OLD
-#    major while the site serves.
+# 1. With the tree still at the CURRENT release: stop everything except postgres,
+#    so nothing can write after the dump. DOWNTIME STARTS HERE. (backup.sh only
+#    needs postgres running — it runs pg_dump inside that container.) Then take
+#    a fresh dump with the OLD major.
+./deploy/compose.sh stop $(./deploy/compose.sh config --services | grep -vx postgres)
 ./deploy/backup.sh
 
 # 2. The data volume's REAL name, read from the render — never typed. It is
@@ -1446,17 +1455,20 @@ docker volume inspect "$VOL"
 OLD=$(./deploy/compose.sh exec -T postgres sh -c 'cat "$PGDATA/PG_VERSION"')   # e.g. 18
 ASIDE="${VOL}_pg${OLD}"
 
-# 3. Stop the stack. DOWNTIME STARTS HERE. `down` keeps named volumes.
+# 3. Stop postgres too. `down` keeps named volumes.
 ./deploy/compose.sh down
 
-# 4. Copy the old data directory aside and VERIFY THE COPY before touching the
-#    original: PG_VERSION must be readable in it and print the old major.
-docker volume create "$ASIDE"
-docker run --rm -v "$VOL":/from:ro -v "$ASIDE":/to alpine cp -a /from/. /to/
-docker run --rm -v "$ASIDE":/to:ro alpine find /to -maxdepth 3 -name PG_VERSION -exec cat {} +   # must print $OLD
-#    Only when that printed the old major: remove the live volume, so the new
-#    major starts on an empty one.
-docker volume rm "$VOL"
+# 4. Copy the old data directory aside, VERIFY THE COPY, and only then remove
+#    the original. Pasted as-is this is safe: the removal runs only if the copy
+#    succeeded, the copy's PG_VERSION prints the old major, AND both volumes
+#    hold the same number of bytes; any failure stops here with the live volume
+#    untouched.
+docker volume create "$ASIDE" &&
+docker run --rm -v "$VOL":/from:ro -v "$ASIDE":/to alpine cp -a /from/. /to/ &&
+[ "$(docker run --rm -v "$ASIDE":/to:ro alpine cat /to/PG_VERSION)" = "$OLD" ] &&
+[ "$(docker run --rm -v "$VOL":/d:ro alpine du -s /d | cut -f1)" = "$(docker run --rm -v "$ASIDE":/d:ro alpine du -s /d | cut -f1)" ] &&
+docker volume rm "$VOL" ||
+{ echo "aside copy NOT verified - the live volume $VOL was left in place" >&2; false; }
 
 # 5. Bring the tree to the NEW release.
 #    Bundle tree:   sudo -u vidra ./deploy/pin-release.sh vX.Y.Z

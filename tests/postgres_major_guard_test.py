@@ -216,7 +216,9 @@ class PostgresMajorCheckTests(unittest.TestCase):
         self.assertEqual(rc, 2, out)
         self.assertIn('a postgres data volume acme_postgres_data exists', out)
         self.assertIn('no postgres container', out)
-        self.assertIn('start postgres from the release that created it', out)
+        self.assertIn('./deploy/compose.sh up -d postgres', out)
+        self.assertIn('still the release that created the volume', out)
+        self.assertIn('docker volume rm acme_postgres_data', out)
         self.assertNotIn('first deploy', out)
         self.assertIn('kind=orphan-volume', out)
 

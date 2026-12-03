@@ -646,7 +646,7 @@ require_postgres_major() {
   if [ "$phase" = after-pull ]; then
     sofar="The images were pulled, but nothing was recreated or restarted; the running stack is untouched."
     [ -z "${DUMP:-}" ] || sofar="The pre-deploy dump was taken ($DUMP) and the images were pulled, but nothing was recreated or restarted; the running stack is untouched."
-    [ "$rc" -ne 1 ] || die "REFUSING TO MIGRATE: the image pulled for the postgres service is not the major pre-flight saw. ${PG_MAJOR_FINDING} ${sofar}"
+    [ "$rc" -ne 1 ] || die "REFUSING TO MIGRATE: the image the pull brought runs a different major than the data directory. ${PG_MAJOR_FINDING} ${sofar}"
   else
     sofar="Nothing was dumped, pulled, recreated or restarted; the running stack is untouched."
     [ "$rc" -ne 1 ] || die "REFUSING TO DEPLOY: ${PG_MAJOR_FINDING} ${sofar}"
