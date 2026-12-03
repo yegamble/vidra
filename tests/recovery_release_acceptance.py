@@ -352,6 +352,7 @@ TABLES_ADDED = {
     194: (),  # Defines the IPFS reference eligibility view over existing tables.
     195: ('retained_upload_recoveries',),  # Retained original, creator, visibility and rescan outcome.
     196: (),  # Changes the purpose and filename checks on existing upload sessions.
+    197: (),  # Adds an ordering flag and a pending-row index to the existing search outbox.
 }
 CATALOGUE_AUDITED_THROUGH = max(TABLES_ADDED)
 # Receiver authority is not disposable inbox/cache state. Compare whole rows:
