@@ -283,8 +283,8 @@ services:
   # forward migrations are ADDITIVE, and CREATE INDEX is perfectly additive.
   #
   # WHY IT IS ONLY A TIMEOUT. deploy.sh line ~566 already handles a migration
-  # that FAILS ("CORE MIGRATION FAILED (exit N). The stack has NOT been
-  # restarted; the previous release is still serving."). A hang is not an exit
+  # that FAILS ("CORE MIGRATION FAILED (exit N). The api and frontend were NOT
+  # restarted … the previous release is still serving."). A hang is not an exit
   # code, so that `die` is simply never reached. Bounding the wait turns the
   # invisible hang into the actionable failure the script already handles.
   #

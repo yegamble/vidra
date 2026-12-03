@@ -615,30 +615,53 @@ fi
 # wave through is the outage above. A deploy is the moment to fix the host.
 # VIDRA_POSTGRES_MAJOR_CHECK=warn (env file or environment) turns ONLY the
 # unknown case into a WARNING, for a custom image with no PG_MAJOR whose major
-# the operator has checked by hand. rollback.sh warns on unknown instead: it
-# runs mid-incident, and a lint must not decide how long an outage lasts.
+# the operator has checked by hand. It is honoured, and offered, only where the
+# thing that would not answer is an IMAGE (PG_MAJOR_UNKNOWN=image, or =running
+# for a server that exposes neither PG_VERSION nor psql): there a human can
+# settle it and the script cannot. A stopped container, a data volume with no
+# container, or a model that will not render each have a remedy on the host,
+# named in the finding — and an operator who set `warn` once for a custom image
+# must not find it has also waved through a deploy onto a data directory nobody
+# read. rollback.sh warns on every unknown instead: it runs mid-incident, and a
+# lint must not decide how long an outage lasts.
+#
+# IT RUNS TWICE: `preflight` here, and `after-pull` between steps 2 and 3. The
+# target major is read from the LOCAL image's PG_MAJOR when there is one, and
+# pre-flight is before the pull — so a floating or re-used tag (`postgres:latest`,
+# a rebuilt custom tag) passes pre-flight on the image the host already had and
+# the pull then brings a different major. The second pass reads the image that
+# step 3 will actually start. Nothing is reordered for it: the pull changes
+# nothing that is running, and the gate only reads. The two passes differ only in
+# the sentence saying what has happened so far, because that sentence must be
+# true where it is printed.
 #
 # `declare -F` first, as for release_mapping_check above: a lib.sh older than
 # this script would otherwise exit 127 with a message blaming Postgres.
 require_postgres_major() {
-  local rc=0
+  local phase="${1:-preflight}" rc=0 sofar overridable=0 override=""
   declare -F postgres_major_check >/dev/null \
     || die "deploy/lib.sh does not define postgres_major_check, so it is from an older revision than this deploy.sh. Nothing was changed. Take deploy/lib.sh from the same revision as this script."
   postgres_major_check || rc=$?
-  case "$rc" in
-    0) return 0 ;;
-    1) die "REFUSING TO DEPLOY: ${PG_MAJOR_FINDING} Nothing was dumped, pulled, recreated or restarted; the running stack is untouched." ;;
-  esac
-  case "$(env_get VIDRA_POSTGRES_MAJOR_CHECK fail)" in
-    warn)
+  [ "$rc" -ne 0 ] || return 0
+  if [ "$phase" = after-pull ]; then
+    sofar="The images were pulled, but nothing was recreated or restarted; the running stack is untouched."
+    [ -z "${DUMP:-}" ] || sofar="The pre-deploy dump was taken ($DUMP) and the images were pulled, but nothing was recreated or restarted; the running stack is untouched."
+    [ "$rc" -ne 1 ] || die "REFUSING TO MIGRATE: the image pulled for the postgres service is not the major pre-flight saw. ${PG_MAJOR_FINDING} ${sofar}"
+  else
+    sofar="Nothing was dumped, pulled, recreated or restarted; the running stack is untouched."
+    [ "$rc" -ne 1 ] || die "REFUSING TO DEPLOY: ${PG_MAJOR_FINDING} ${sofar}"
+  fi
+  case "${PG_MAJOR_UNKNOWN:-}" in image|running) overridable=1 ;; esac
+  if [ "$overridable" -eq 1 ]; then
+    if [ "$(env_get VIDRA_POSTGRES_MAJOR_CHECK fail)" = warn ]; then
       printf '[deploy] WARNING: VIDRA_POSTGRES_MAJOR_CHECK=warn — the Postgres major was NOT checked: %s If the model starts a different major than the data directory is at, step 3 will take the database down.\n' "$PG_MAJOR_FINDING" >&2
-      ;;
-    *)
-      die "the Postgres major could not be checked: ${PG_MAJOR_FINDING} Nothing was dumped, pulled, recreated or restarted. If you have confirmed by hand that the image runs the same PostgreSQL major as the data directory, VIDRA_POSTGRES_MAJOR_CHECK=warn proceeds without this check. See 'PostgreSQL major upgrades' in deploy/README.md."
-      ;;
-  esac
+      return 0
+    fi
+    override=" If you have confirmed by hand that the image runs the same PostgreSQL major as the data directory, VIDRA_POSTGRES_MAJOR_CHECK=warn proceeds without this check."
+  fi
+  die "the Postgres major could not be checked: ${PG_MAJOR_FINDING} ${sofar}${override} See 'PostgreSQL major upgrades' in deploy/README.md."
 }
-require_postgres_major
+require_postgres_major preflight
 log "tags: core=$(env_get VIDRA_CORE_TAG '?') user=$(env_get VIDRA_USER_TAG '?') search=$(env_get VIDRA_SEARCH_TAG '?')"
 
 step "1/6 pre-deploy database dump"
@@ -692,6 +715,11 @@ fi
 step "2/6 pull images"
 "${COMPOSE[@]}" pull || die "pull failed — the tags in $ENV_FILE may not exist in GHCR yet, or the host needs 'docker login ghcr.io'"
 
+# The Postgres major again, now against the images the pull brought (the comment
+# on require_postgres_major has the stale-local-image case this closes). Still
+# before step 3, whose migrator run is the first thing that recreates postgres.
+require_postgres_major after-pull
+
 step "3/6 migrations"
 # Two separate ledgers, two separate gates. The search migrator writes
 # vidra_search_migrations; core writes schema_migrations. Either can go dirty
@@ -710,6 +738,9 @@ step "3/6 migrations"
 # failed migrate can mean postgres itself was just replaced and is crash-looping
 # (the measured case: a new postgres major on old data). This used to print "the
 # previous release is still serving" unconditionally — while /readyz was 503.
+# And it says "the api and frontend were NOT restarted", never "the stack": the
+# same run may have recreated a postgres that then came up healthy, and that is a
+# restart of part of the stack.
 migration_failure_status() {
   local cid="" state=""
   if [ "${EXTERNAL_POSTGRES:-0}" -eq 1 ]; then
@@ -720,10 +751,10 @@ migration_failure_status() {
   [ -z "$cid" ] || state="$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$cid" 2>/dev/null)" || state=""
   case "$state" in
     "running healthy"|"running ")
-      printf 'The stack has NOT been restarted and postgres is running and healthy; the previous release is still serving.'
+      printf 'The api and frontend were NOT restarted and postgres is running and healthy; the previous release is still serving.'
       ;;
     *)
-      printf 'The api and frontend were NOT restarted, BUT THE DATABASE IS DOWN: the postgres container is %s, so the site is not serving (expect /readyz 503). Running the migrator recreates postgres when its definition changed — a new image (for example a new PostgreSQL major on an old data directory) lands here. See why: %s logs --tail=100 postgres' \
+      printf 'The api and frontend were NOT restarted, BUT THE DATABASE IS DOWN: the postgres container is %s, so the site is not serving (expect /readyz 503). Running the migrator recreates postgres when its definition changed — a new image (for example a new PostgreSQL major on an old data directory, see '"'PostgreSQL major upgrades'"' in deploy/README.md) lands here. See why: %s logs --tail=100 postgres' \
         "${state:-missing}" "${COMPOSE[*]}"
       ;;
   esac

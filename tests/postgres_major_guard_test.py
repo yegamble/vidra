@@ -59,9 +59,17 @@ compose() {
 }
 
 # `docker exec CID sh -c 'cat "$PGDATA/PG_VERSION"'`, `docker exec CID psql ...`,
-# `docker image inspect --format ... IMAGE`, `docker inspect -f ... CID`.
+# `docker image inspect --format ... IMAGE`, `docker inspect -f ... CID`,
+# `docker volume inspect NAME`. Anything else — and any other `volume`
+# subcommand — is an unexpected call: the check only ever reads.
 docker() {
   case "$1" in
+    volume)
+      [ "$2" = inspect ] || { echo "unexpected docker call: $*" >&2; return 99; }
+      case " ${EXISTING_VOLUMES:-} " in
+        *" $3 "*) printf '[{"Name":"%s"}]\n' "$3" ;;
+        *) echo "Error response from daemon: get $3: no such volume" >&2; return 1 ;;
+      esac ;;
     exec)
       case "$3" in
         sh)   [ -n "${PG_VERSION_FILE:-}" ] || return 1; printf '%s\\n' "$PG_VERSION_FILE" ;;
@@ -81,16 +89,23 @@ docker() {
 '''
 
 
-def config_json(image):
+def config_json(image, volume=None):
+    """The render. `volume` is the REAL name compose gives the `postgres_data`
+    key (<project>_postgres_data unless the model names it), or None for a model
+    that declares no such volume."""
     services = {'api': {'image': 'ghcr.io/example/vidra-core:v1.0.0'}}
     if image is not None:
         services['postgres'] = {'image': image}
-    return json.dumps({'name': 'vidra', 'services': services})
+    model = {'name': 'vidra', 'services': services}
+    if volume is not None:
+        model['volumes'] = {'postgres_data': {'name': volume}}
+    return json.dumps(model)
 
 
 def lib_functions():
     return ''.join(extract('lib.sh', n) for n in (
-        'pg_running_major', 'pg_image_major', 'pg_target_image', 'postgres_major_check'))
+        'pg_running_major', 'pg_image_major', 'pg_target_image', 'pg_data_volume_name',
+        'postgres_major_check'))
 
 
 def run(script, **env):
@@ -107,7 +122,7 @@ class PostgresMajorCheckTests(unittest.TestCase):
     def check(self, **env):
         script = (HARNESS + lib_functions()
                   + 'rc=0; postgres_major_check || rc=$?\n'
-                  + 'printf "rc=%s\\nfinding=%s\\n" "$rc" "${PG_MAJOR_FINDING:-}"\n')
+                  + 'printf "rc=%s\\nfinding=%s\\nkind=%s\\n" "$rc" "${PG_MAJOR_FINDING:-}" "${PG_MAJOR_UNKNOWN:-}"\n')
         env.setdefault('PS_Q', 'cid123')
         env.setdefault('PG_VERSION_FILE', '18')
         env.setdefault('CONFIG_JSON', config_json('postgres:18-alpine'))
@@ -178,14 +193,64 @@ class PostgresMajorCheckTests(unittest.TestCase):
         self.assertEqual(rc, 2, out)
 
     def test_first_deploy_is_skipped_and_logged(self):
-        rc, out = self.check(PS_Q='', PS_AQ='')
+        """No container AND no data volume: there is no data to be wrong about."""
+        rc, out = self.check(PS_Q='', PS_AQ='',
+                             CONFIG_JSON=config_json('postgres:19-alpine', 'vidra_postgres_data'))
         self.assertEqual(rc, 0, out)
-        self.assertIn('no postgres container yet', out)
+        self.assertIn('first deploy', out)
+        self.assertIn('vidra_postgres_data', out)
+
+    def test_a_model_with_no_postgres_data_volume_is_a_first_deploy(self):
+        rc, out = self.check(PS_Q='', PS_AQ='', CONFIG_JSON=config_json('postgres:19-alpine'),
+                             EXISTING_VOLUMES='vidra_postgres_data')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('first deploy', out)
+
+    def test_a_data_volume_without_a_container_is_not_a_first_deploy(self):
+        """After `compose.sh down` the container is gone and the volume still
+        holds the old major's data. Calling that a first deploy let a model
+        naming a new major straight through."""
+        rc, out = self.check(PS_Q='', PS_AQ='',
+                             CONFIG_JSON=config_json('postgres:19-alpine', 'acme_postgres_data'),
+                             EXISTING_VOLUMES='acme_postgres_data')
+        self.assertEqual(rc, 2, out)
+        self.assertIn('a postgres data volume acme_postgres_data exists', out)
+        self.assertIn('no postgres container', out)
+        self.assertIn('start postgres from the release that created it', out)
+        self.assertNotIn('first deploy', out)
+        self.assertIn('kind=orphan-volume', out)
+
+    def test_no_container_and_a_model_that_will_not_render_is_unknown(self):
+        rc, out = self.check(PS_Q='', PS_AQ='', CONFIG_FAIL='1')
+        self.assertEqual(rc, 2, out)
+        self.assertNotIn('first deploy', out)
 
     def test_a_stopped_container_cannot_be_read(self):
         rc, out = self.check(PS_Q='', PS_AQ='cid123')
         self.assertEqual(rc, 2, out)
         self.assertIn('not running', out)
+        self.assertIn('kind=stopped', out)
+
+    def test_a_stopped_container_is_started_not_recreated(self):
+        """`up -d` would recreate it from the NEW model — the outage itself."""
+        rc, out = self.check(PS_Q='', PS_AQ='cid123')
+        self.assertIn('./deploy/compose.sh start postgres', out)
+        self.assertIn("not 'up -d'", out)
+
+    def test_only_an_undeterminable_image_is_the_overridable_kind(self):
+        rc, out = self.check(CONFIG_JSON=config_json('postgres:latest'))
+        self.assertIn('kind=image', out)
+        rc, out = self.check()
+        self.assertIn('kind=\n', out)
+
+    def test_a_mismatch_says_the_tree_on_disk_is_the_wrong_one(self):
+        rc, out = self.check(CONFIG_JSON=config_json('postgres:19-alpine'))
+        self.assertEqual(rc, 1, out)
+        self.assertIn('The tree on disk now describes PostgreSQL 19', out)
+        self.assertIn("compose.sh up", out)
+        self.assertIn('restore.sh', out)
+        self.assertIn('re-unpack the previous bundle', out)
+        self.assertIn('currently deployed tag', out)
 
     def test_external_postgres_is_skipped_and_logged(self):
         rc, out = self.check(EXTERNAL_POSTGRES='1', PS_Q='',
@@ -203,9 +268,10 @@ class DeployCallerTests(unittest.TestCase):
     """deploy.sh: a mismatch always dies; an unknown dies unless
     VIDRA_POSTGRES_MAJOR_CHECK=warn (a deploy is the moment to fix the host)."""
 
-    def require(self, **env):
+    def require(self, phase='preflight', dump=None, **env):
         script = (HARNESS + lib_functions() + extract('deploy.sh', 'require_postgres_major')
-                  + 'require_postgres_major\necho REACHED-PULL\n')
+                  + (f'DUMP={dump}\n' if dump else '')
+                  + f'require_postgres_major {phase}\necho REACHED-PULL\n')
         env.setdefault('PS_Q', 'cid123')
         env.setdefault('PG_VERSION_FILE', '18')
         return run(script, **env)
@@ -238,6 +304,84 @@ class DeployCallerTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn('REACHED-PULL', out)
 
+    def test_a_stopped_container_is_not_offered_the_override(self):
+        code, out = self.require(PS_Q='', PS_AQ='cid123')
+        self.assertNotEqual(code, 0, out)
+        self.assertIn('./deploy/compose.sh start postgres', out)
+        self.assertNotIn('VIDRA_POSTGRES_MAJOR_CHECK', out)
+
+    ORPHAN = dict(PS_Q='', PS_AQ='', EXISTING_VOLUMES='vidra_postgres_data',
+                  CONFIG_JSON=config_json('postgres:19-alpine', 'vidra_postgres_data'))
+
+    def test_an_orphan_volume_is_not_offered_the_override(self):
+        code, out = self.require(**self.ORPHAN)
+        self.assertNotEqual(code, 0, out)
+        self.assertNotIn('REACHED-PULL', out)
+        self.assertNotIn('VIDRA_POSTGRES_MAJOR_CHECK', out)
+
+    def test_the_override_does_not_reach_an_orphan_volume_or_a_stopped_container(self):
+        """`warn` is set once, for a custom image. It must not also wave through
+        a deploy onto a data directory nobody read."""
+        for case in (self.ORPHAN, dict(PS_Q='', PS_AQ='cid123')):
+            code, out = self.require(VIDRA_POSTGRES_MAJOR_CHECK='warn', **case)
+            self.assertNotEqual(code, 0, out)
+            self.assertNotIn('REACHED-PULL', out)
+
+    def test_the_override_reaches_an_unreadable_running_server(self):
+        code, out = self.require(PG_VERSION_FILE='', SERVER_VERSION_NUM='')
+        self.assertNotEqual(code, 0, out)
+        self.assertIn('VIDRA_POSTGRES_MAJOR_CHECK=warn', out)
+        code, out = self.require(PG_VERSION_FILE='', SERVER_VERSION_NUM='',
+                                 VIDRA_POSTGRES_MAJOR_CHECK='warn')
+        self.assertEqual(code, 0, out)
+        self.assertIn('WARNING', out)
+
+    # --- the second pass, after the pull -------------------------------------
+    # Pre-flight reads a LOCAL image's PG_MAJOR before the tag, and it runs
+    # before the pull: a floating or re-used tag passes on the stale local
+    # image. The pull then brings the real one, so the same gate runs again.
+
+    STALE = dict(CONFIG_JSON=config_json('postgres:latest'), LOCAL_IMAGES='postgres:latest')
+
+    def test_a_stale_local_image_passes_preflight_and_is_caught_after_the_pull(self):
+        code, out = self.require(LOCAL_ENV='PG_MAJOR=18', **self.STALE)
+        self.assertEqual(code, 0, out)
+        code, out = self.require('after-pull', dump='/b/pre-deploy-x.dump.gz',
+                                 LOCAL_ENV='PG_MAJOR=19', **self.STALE)
+        self.assertNotEqual(code, 0, out)
+        self.assertNotIn('REACHED-PULL', out)
+        self.assertIn('REFUSING TO MIGRATE', out)
+
+    def test_the_after_pull_refusal_says_what_is_true_at_that_point(self):
+        code, out = self.require('after-pull', dump='/b/pre-deploy-x.dump.gz',
+                                 LOCAL_ENV='PG_MAJOR=19', **self.STALE)
+        self.assertNotIn('Nothing was dumped', out)
+        self.assertIn('pre-deploy dump was taken (/b/pre-deploy-x.dump.gz)', out)
+        self.assertIn('images were pulled', out)
+        self.assertIn('nothing was recreated or restarted', out)
+
+    def test_the_after_pull_message_does_not_invent_a_dump(self):
+        code, out = self.require('after-pull', LOCAL_ENV='PG_MAJOR=19', **self.STALE)
+        self.assertNotEqual(code, 0, out)
+        self.assertNotIn('dump was taken', out)
+        self.assertIn('images were pulled', out)
+
+    def test_after_pull_unknown_dies_by_default_and_warns_under_the_override(self):
+        img = 'registry.example.com/ops/pg-custom:2.4'
+        code, out = self.require('after-pull', CONFIG_JSON=config_json(img))
+        self.assertNotEqual(code, 0, out)
+        self.assertNotIn('Nothing was dumped', out)
+        self.assertIn('images were pulled', out)
+        code, out = self.require('after-pull', CONFIG_JSON=config_json(img),
+                                 VIDRA_POSTGRES_MAJOR_CHECK='warn')
+        self.assertEqual(code, 0, out)
+        self.assertIn('WARNING', out)
+
+    def test_after_pull_same_major_continues(self):
+        code, out = self.require('after-pull', CONFIG_JSON=config_json('postgres:18-alpine'))
+        self.assertEqual(code, 0, out)
+        self.assertIn('REACHED-PULL', out)
+
 
 class RollbackCallerTests(unittest.TestCase):
     """rollback.sh: a mismatch restores the env file and dies; an unknown only
@@ -257,6 +401,8 @@ class RollbackCallerTests(unittest.TestCase):
         self.assertNotEqual(code, 0, out)
         self.assertIn('RESTORED-ENV', out)
         self.assertNotIn('REACHED-PULL', out)
+        self.assertIn('The tree on disk now describes PostgreSQL 18', out)
+        self.assertIn('restore.sh', out)
 
     def test_unknown_only_warns(self):
         code, out = self.gate(CONFIG_JSON=config_json('postgres:latest'))
@@ -282,14 +428,19 @@ class MigrationFailureStatusTests(unittest.TestCase):
             self.assertIn('DATABASE IS DOWN', out, state)
             self.assertIn('logs --tail=100 postgres', out, state)
             self.assertNotIn('still serving', out, state)
+            self.assertIn("'PostgreSQL major upgrades' in deploy/README.md", out, state)
 
     def test_a_missing_postgres_container_is_the_database_down(self):
         out = self.status(PS_AQ='')
         self.assertIn('DATABASE IS DOWN', out)
 
-    def test_a_healthy_postgres_keeps_the_old_sentence(self):
+    def test_a_healthy_postgres_says_which_services_were_not_restarted(self):
+        """Not "the stack": the migrator run may itself have recreated a postgres
+        that then came up healthy."""
         out = self.status(PG_STATE='running healthy')
+        self.assertIn('The api and frontend were NOT restarted', out)
         self.assertIn('previous release is still serving', out)
+        self.assertNotIn('The stack has NOT been restarted', out)
 
     def test_external_postgres_does_not_inspect_a_container(self):
         out = self.status(EXTERNAL_POSTGRES='1', PS_AQ='')
@@ -301,10 +452,34 @@ class WiringTests(unittest.TestCase):
 
     def test_deploy_runs_the_guard_after_the_render_and_before_the_dump(self):
         src = (DEPLOY / 'deploy.sh').read_text()
-        call = src.index('\nrequire_postgres_major\n')
+        call = src.index('\nrequire_postgres_major preflight\n')
         self.assertLess(src.index('"${COMPOSE[@]}" config -q ||'), call)
         self.assertLess(call, src.index('step "1/6 pre-deploy database dump"'))
         self.assertLess(call, src.index('"${COMPOSE[@]}" pull'))
+
+    def test_deploy_runs_the_guard_again_after_the_pull_and_before_the_migrators(self):
+        """And the sacred order is untouched: dump -> pull -> migrate -> up."""
+        src = (DEPLOY / 'deploy.sh').read_text()
+        again = src.index('\nrequire_postgres_major after-pull\n')
+        dump = src.index('step "1/6 pre-deploy database dump"')
+        pull = src.index('"${COMPOSE[@]}" pull')
+        migrate = src.index('"${COMPOSE[@]}" run --rm migrate')
+        up = src.index('step "4/6 start"')
+        self.assertLess(dump, pull)
+        self.assertLess(pull, again)
+        self.assertLess(again, src.index('step "3/6 migrations"'))
+        self.assertLess(again, migrate)
+        self.assertLess(migrate, up)
+        self.assertEqual(src.count('\nrequire_postgres_major '), 2)
+
+    def test_the_gate_and_the_check_only_read(self):
+        """Nothing here may pull, start, stop, recreate or remove anything."""
+        body = lib_functions() + extract('deploy.sh', 'require_postgres_major')
+        code = '\n'.join(l for l in body.splitlines() if not l.lstrip().startswith('#'))
+        for verb in (' up ', ' run ', ' start ', ' stop ', ' down', ' rm ', 'volume rm',
+                     'volume create', ' pull\n', ' restart '):
+            self.assertNotIn('COMPOSE[@]}"' + verb, code)
+            self.assertNotIn('docker' + verb, code)
 
     def test_both_migration_failures_use_the_looked_up_status(self):
         src = (DEPLOY / 'deploy.sh').read_text()
@@ -321,6 +496,26 @@ class WiringTests(unittest.TestCase):
 
     def test_the_runbook_section_the_messages_point_at_exists(self):
         self.assertIn('### PostgreSQL major upgrades', (DEPLOY / 'README.md').read_text())
+
+    def runbook(self):
+        readme = (DEPLOY / 'README.md').read_text()
+        return readme.split('### PostgreSQL major upgrades', 1)[1].split('\n### ', 1)[0]
+
+    def test_the_runbook_derives_the_volume_name_and_never_hardcodes_it(self):
+        text = self.runbook()
+        self.assertIn('["volumes"]["postgres_data"]["name"]', text)
+        self.assertIn('docker volume inspect "$VOL"', text)
+        self.assertNotIn('vidra_postgres_data', text)
+        # the aside copy is verified before the original is removed
+        self.assertLess(text.index('PG_VERSION', text.index('cp -a')),
+                        text.index('docker volume rm "$VOL"'))
+
+    def test_the_runbook_is_honest_about_its_limits(self):
+        text = ' '.join(self.runbook().split())
+        self.assertIn('has not been rehearsed', text)
+        self.assertIn('Downtime starts', text)
+        self.assertIn('free disk', text)
+        self.assertIn('refuses to roll the app back across', text)
 
 
 if __name__ == '__main__':
