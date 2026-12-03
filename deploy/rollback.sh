@@ -900,6 +900,33 @@ fi
 "${COMPOSE[@]}" config -q \
   || restore_env_and_die "the compose model does not render with the rollback tags — aborted; nothing was changed on the running stack"
 
+# THE BUNDLED POSTGRES MAJOR, against the model `up -d` below would start
+# (postgres_major_check in deploy/lib.sh has the measured failure). It matters
+# on a git checkout, where the sync above has just checked out the TARGET's
+# vidra-core/docker-compose.yml: rolling back across a release that changed the
+# postgres major would start the OLDER server on the newer data directory, and
+# `up -d` would trade a broken release for a dead database. On a bundle tree the
+# compose files do not move (only the VIDRA_*_TAG pins do), so this normally
+# passes there.
+#
+# A mismatch refuses, because it predicts exactly that outage. An UNKNOWN only
+# warns — unlike deploy.sh. This runs mid-incident, and a check that cannot
+# reach a verdict must not decide how long an outage lasts.
+rollback_postgres_major_gate() {
+  local rc=0
+  declare -F postgres_major_check >/dev/null || {
+    log "WARNING: deploy/lib.sh predates postgres_major_check — the Postgres major was NOT checked"
+    return 0
+  }
+  postgres_major_check || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    1) restore_env_and_die "REFUSING TO ROLL BACK: ${PG_MAJOR_FINDING} Nothing was pulled or restarted." ;;
+  esac
+  printf '[rollback] WARNING: the Postgres major was NOT checked: %s Continuing — if the target model starts a different major than the data directory is at, the database will not come up.\n' "$PG_MAJOR_FINDING" >&2
+}
+rollback_postgres_major_gate
+
 log "pulling"
 # `pull` runs BEFORE anything is stopped on purpose, so a tag that is not in the
 # registry costs an operator nothing but this message — including the released
