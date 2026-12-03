@@ -107,11 +107,14 @@ behind it.
   or establishes runtime recovery or release qualification.
 - **Local storage**, not S3/Spaces/MinIO, and no CDN, presign or federation.
 - **No degraded-dependency coverage.** The lane boots vidra-search to healthy
-  *before* the api, because an api whose first outbox drain fails reschedules
-  its boot events behind later ones and `reconcile.end` then suppresses the
-  freshly indexed video (`suppressed_reason=reconcile_orphan`) — a real
-  core↔search defect, measured on this branch, that the lane deliberately does
-  not exercise. A green says nothing about recovery from a search outage.
+  *before* the api. It was ordered that way because an api whose first outbox
+  drain failed used to reschedule its boot events behind later ones, and
+  `reconcile.end` then suppressed the freshly indexed video
+  (`suppressed_reason=reconcile_orphan`). That defect is fixed in vidra-core
+  v0.7.44 (vidra-core#689: a failed delivery now holds the queue instead of
+  being overtaken), but the boot order here is unchanged, so the lane still
+  does not exercise a search outage. A green says nothing about recovery from
+  one.
 - **Not required for merge.** It lives in its own workflow, outside
   `.github/required-checks.txt`, precisely so one transcode flake on a shared
   runner cannot block an unrelated PR. It runs nightly, on `workflow_dispatch`,

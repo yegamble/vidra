@@ -213,12 +213,14 @@ jobs:
       # immediately AFTER the assertion. A green with that shape is a coin flip,
       # so the ordering is fixed here rather than retried around.
       #
-      # TO BE PLAIN ABOUT WHAT THAT MEANS: the out-of-order retry is a real
-      # vidra-core/vidra-search integration defect — the outbox claim query goes
-      # out of its way to restate an "oldest first" contract that the RETRY path
-      # then breaks — and this lane does NOT exercise it. It boots the two
-      # services in the order a running deployment already has them in, and a
-      # green here says nothing about recovery from a search outage.
+      # TO BE PLAIN ABOUT WHAT THAT MEANS: the out-of-order retry was a real
+      # vidra-core/vidra-search integration defect — the outbox claim query
+      # restated an "oldest first" contract that the RETRY path then broke. It
+      # is fixed in vidra-core v0.7.44 (vidra-core#689: a failed delivery holds
+      # the queue rather than being overtaken). This lane still does NOT
+      # exercise that path: it boots the two services in the order a running
+      # deployment already has them in, and a green here says nothing about
+      # recovery from a search outage.
       #
       # search-migrate owns this chain's only vidra-search build; `search` runs
       # the same image by name. VIDRA_ROLE defaults to "all", so the api
