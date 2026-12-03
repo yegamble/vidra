@@ -385,6 +385,27 @@ services:
     environment:
       # Shared with `worker` — see x-core-prod-env at the top of this file.
       <<: *core-prod-env
+      # API-ONLY, deliberately NOT in x-core-prod-env: the worker shares that
+      # anchor and runs under a smaller cap (WORKER_MEM_LIMIT, 2g), so one
+      # shared value would be wrong for one of the two. A key written here
+      # overrides the merged map, and the worker never receives it.
+      #
+      # WHY: the api decodes and re-encodes uploaded avatars/banners/logos in
+      # process under a 512 MiB weighted decode budget (vidra-core
+      # internal/imagenorm). Without a Go soft memory limit the heap may grow to
+      # about twice live before a collection, so a near-budget decode while
+      # ffmpeg children (same cgroup in the single-container topology) are
+      # running can reach mem_limit and the kernel OOM-kills the container,
+      # losing every in-flight request.
+      # WHY 2GiB: >= 1 GiB above the 512 MiB budget (budget + baseline heap +
+      # the re-encode output still fit without collector thrash), and it leaves
+      # ~2 GiB of the 4g small-host API_MEM_LIMIT for ffmpeg, which GOMEMLIMIT
+      # does NOT govern (it bounds the Go runtime only). It is a SOFT limit: the
+      # runtime collects harder as it approaches it and never fails an
+      # allocation, so too low costs CPU, not correctness.
+      # LOWERING API_MEM_LIMIT? Lower this in step - keep it >= ~1.5 GiB and
+      # clearly under the container cap, or it stops protecting anything.
+      GOMEMLIMIT: ${API_GOMEMLIMIT:-2GiB}
     volumes: *core-prod-volumes
     healthcheck:
       # Stricter than the image's baked HEALTHCHECK (/healthz, liveness only):
