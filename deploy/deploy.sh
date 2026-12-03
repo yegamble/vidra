@@ -600,7 +600,46 @@ fi
 if is_true "$(env_get VIDRA_SOURCE_BUILD false)"; then
   python3 "$REPO_ROOT/deploy/source-update.py" verify || die "source image verification failed before the database dump"
 fi
-log "tags: core=$(env_get VIDRA_CORE_TAG '?') user=$(env_get VIDRA_USER_TAG '?') search=$(env_get VIDRA_SEARCH_TAG '?')"
+
+# THE BUNDLED POSTGRES MAJOR (postgres_major_check in deploy/lib.sh has the
+# measured failure). HERE, and not earlier: the checkout sync above is what
+# brings in the new vidra-core/docker-compose.yml, so only now does the rendered
+# model name the image step 3 would start. And not later: from step 1 on things
+# change, and step 3's `run --rm migrate` is what recreates postgres.
+#
+# A MISMATCH always refuses — it predicts a database outage, and there is no
+# override for that. An UNKNOWN target major also refuses by default, which is
+# a choice, so here is why. The usual cause is an image that is not local yet
+# (a new tag, a digest pin, a custom image) and the remedy costs one
+# `docker pull` that changes nothing running; the failure it would otherwise
+# wave through is the outage above. A deploy is the moment to fix the host.
+# VIDRA_POSTGRES_MAJOR_CHECK=warn (env file or environment) turns ONLY the
+# unknown case into a WARNING, for a custom image with no PG_MAJOR whose major
+# the operator has checked by hand. rollback.sh warns on unknown instead: it
+# runs mid-incident, and a lint must not decide how long an outage lasts.
+#
+# `declare -F` first, as for release_mapping_check above: a lib.sh older than
+# this script would otherwise exit 127 with a message blaming Postgres.
+require_postgres_major() {
+  local rc=0
+  declare -F postgres_major_check >/dev/null \
+    || die "deploy/lib.sh does not define postgres_major_check, so it is from an older revision than this deploy.sh. Nothing was changed. Take deploy/lib.sh from the same revision as this script."
+  postgres_major_check || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    1) die "REFUSING TO DEPLOY: ${PG_MAJOR_FINDING} Nothing was dumped, pulled, recreated or restarted; the running stack is untouched." ;;
+  esac
+  case "$(env_get VIDRA_POSTGRES_MAJOR_CHECK fail)" in
+    warn)
+      printf '[deploy] WARNING: VIDRA_POSTGRES_MAJOR_CHECK=warn — the Postgres major was NOT checked: %s If the model starts a different major than the data directory is at, step 3 will take the database down.\n' "$PG_MAJOR_FINDING" >&2
+      ;;
+    *)
+      die "the Postgres major could not be checked: ${PG_MAJOR_FINDING} Nothing was dumped, pulled, recreated or restarted. If you have confirmed by hand that the image runs the same PostgreSQL major as the data directory, VIDRA_POSTGRES_MAJOR_CHECK=warn proceeds without this check. See 'PostgreSQL major upgrades' in deploy/README.md."
+      ;;
+  esac
+}
+require_postgres_major
+log "tags:core=$(env_get VIDRA_CORE_TAG '?') user=$(env_get VIDRA_USER_TAG '?') search=$(env_get VIDRA_SEARCH_TAG '?')"
 
 step "1/6 pre-deploy database dump"
 (umask 077; mkdir -p "$BACKUP_DIR")
@@ -665,11 +704,36 @@ step "3/6 migrations"
 # from the same VIDRA_*_TAG as the running service by docker-compose.prod.yml.
 # Overriding the command here would silently change WHICH migrator runs, so the
 # gate stays "the service binary's own exit code".
+#
+# WHAT IS SERVING AFTER A FAILED MIGRATOR IS LOOKED UP, NOT ASSUMED. `run` starts
+# the one-shot's dependencies and recreates any whose definition changed, so a
+# failed migrate can mean postgres itself was just replaced and is crash-looping
+# (the measured case: a new postgres major on old data). This used to print "the
+# previous release is still serving" unconditionally — while /readyz was 503.
+migration_failure_status() {
+  local cid="" state=""
+  if [ "${EXTERNAL_POSTGRES:-0}" -eq 1 ]; then
+    printf 'The api and frontend were NOT restarted, so the previous release is still serving against your external database.'
+    return 0
+  fi
+  cid="$("${COMPOSE[@]}" ps -aq postgres 2>/dev/null | head -n1)" || cid=""
+  [ -z "$cid" ] || state="$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$cid" 2>/dev/null)" || state=""
+  case "$state" in
+    "running healthy"|"running ")
+      printf 'The stack has NOT been restarted and postgres is running and healthy; the previous release is still serving.'
+      ;;
+    *)
+      printf 'The api and frontend were NOT restarted, BUT THE DATABASE IS DOWN: the postgres container is %s, so the site is not serving (expect /readyz 503). Running the migrator recreates postgres when its definition changed — a new image (for example a new PostgreSQL major on an old data directory) lands here. See why: %s logs --tail=100 postgres' \
+        "${state:-missing}" "${COMPOSE[*]}"
+      ;;
+  esac
+}
+
 log "core schema (schema_migrations)"
 # `|| mrc=$?` rather than `if ! ...` so the real migrator exit code survives
 # (inside `if ! cmd`, $? is the status of the negation, i.e. always 0).
 mrc=0; "${COMPOSE[@]}" run --rm migrate || mrc=$?
-[ "$mrc" -eq 0 ] || die "CORE MIGRATION FAILED (exit $mrc). The stack has NOT been restarted; the previous release is still serving. See 'Migration failed mid-deploy' in deploy/README.md."
+[ "$mrc" -eq 0 ] || die "CORE MIGRATION FAILED (exit $mrc). $(migration_failure_status) See 'Migration failed mid-deploy' in deploy/README.md."
 
 if [ "$EXTERNAL_POSTGRES" -eq 1 ]; then
   # The independent ledger read below is a `docker exec` into the bundled
@@ -727,7 +791,7 @@ fi
 
 log "search schema (vidra_search_migrations)"
 src=0; "${COMPOSE[@]}" run --rm search-migrate || src=$?
-[ "$src" -eq 0 ] || die "SEARCH MIGRATION FAILED (exit $src). The stack has NOT been restarted; the previous release is still serving. See 'Migration failed mid-deploy' in deploy/README.md."
+[ "$src" -eq 0 ] || die "SEARCH MIGRATION FAILED (exit $src). $(migration_failure_status) See 'Migration failed mid-deploy' in deploy/README.md."
 
 step "4/6 start"
 # --no-build is a guarantee, not an optimisation: the base compose file still

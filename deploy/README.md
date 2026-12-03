@@ -1353,6 +1353,83 @@ finds at 3 a.m.
   `scripts/ci/expected-prev-release-failures.txt` and clears the expectation
   automatically once N−1 carries 0142.
 
+### PostgreSQL major upgrades
+
+The bundled `postgres` image is pinned to a **major** (`postgres:<major>-alpine`) in
+`vidra-core/docker-compose.yml`, which the meta compose file `include`s. A
+PostgreSQL server refuses a data directory initialised by another major, so a
+major change is a **data migration, never a tag bump**: recreating the container
+on the new image does not upgrade anything, it just fails to start.
+
+That is what the v0.7.41 bundle, which moved the pin from 18 to 19, did on an existing
+install before `deploy.sh` checked for it: the dump and the pull succeeded, and
+step 3's `run --rm migrate` recreated postgres (its definition had changed) on
+the 19 image, which crash-looped. The api stayed up but `/readyz` answered 503
+until postgres was re-created from the old compose file. The 18 data was intact.
+
+**What the deploy does now.** In pre-flight — after the checkout sync and the
+compose render, before the dump, the pull or anything else that changes the
+host — `deploy.sh` reads the major of the running data directory
+(`$PGDATA/PG_VERSION` inside the container, else `SHOW server_version_num`) and
+the major of the image the rendered model gives the `postgres` service (the
+image's own `PG_MAJOR` if it is already local, else the tag of an image named
+`postgres`). On a mismatch it stops:
+
+```
+[deploy] ERROR: REFUSING TO DEPLOY: the database's data directory was initialised by PostgreSQL 18, but the compose model would start the postgres service from postgres:19-alpine (PostgreSQL 19). … it would crash-loop and the database would be DOWN … Nothing was dumped, pulled, recreated or restarted; the running stack is untouched.
+```
+
+There is no override for a mismatch. When the target major **cannot be
+determined** — a floating tag, a bare digest, a custom image that is not local
+yet — the deploy also stops, and says so. `docker pull <image>` (which changes
+nothing that is running) lets the next run read the image's `PG_MAJOR`. For a
+custom image with no `PG_MAJOR`, check its major by hand and then set
+`VIDRA_POSTGRES_MAJOR_CHECK=warn` in the env file, which turns only the "cannot
+tell" case into a warning. A first deploy (no postgres container yet) and
+`VIDRA_EXTERNAL_POSTGRES=true` skip the check and log that they did.
+
+`rollback.sh` runs the same check against the rollback target's model before it
+pulls: a mismatch refuses and puts the env file back, and "cannot tell" only
+warns, because a rollback runs mid-incident.
+
+**Doing the upgrade.** Dump with the old major, give the new major an empty
+volume, restore into it. Keep the old volume until the new one has served for a
+while — it is the fastest way back. This sequence is built from `backup.sh` and
+`restore.sh` as they stand; it has not been rehearsed end to end across a real
+major change, so rehearse it on a copy first.
+
+```bash
+# 1. A fresh dump, taken by the OLD major while the current release serves.
+./deploy/backup.sh
+# 2. Stop the stack. `down` keeps named volumes.
+./deploy/compose.sh down
+# 3. Copy the old data directory aside, then remove the live volume so the new
+#    major starts on an empty one. The name is <project>_postgres_data.
+docker volume ls --format '{{.Name}}' | grep postgres_data
+docker volume create vidra_postgres_data_pg18
+docker run --rm -v vidra_postgres_data:/from:ro -v vidra_postgres_data_pg18:/to alpine cp -a /from/. /to/
+docker volume rm vidra_postgres_data
+# 4. With the env file and tree already at the NEW release, start only postgres:
+#    the empty volume is initialised by the new major (with POSTGRES_PASSWORD
+#    from the env file — it only ever applies to a fresh volume).
+./deploy/compose.sh up -d postgres
+# 5. Load the dump. restore.sh drops and recreates the database, reloads it,
+#    runs the migrators forward to the pinned release and starts the apps.
+./deploy/restore.sh --yes backups/vidra-<stamp>.dump.gz
+# 6. Deploy as usual; the major check now passes.
+./deploy/deploy.sh
+```
+
+**Getting the previous Postgres image back after a mismatch.** On a **bundle
+tree** `rollback.sh` rewrites only the `VIDRA_*_TAG` pins in the env file — it
+skips the checkout sync, and the compose files on disk stay whatever the last
+unpack left there. So it does **not** bring back the previous release's
+`vidra-core/docker-compose.yml`, and with it the previous Postgres image: re-unpack
+the previous bundle (see "Upgrade a bundle tree") to get that compose file back,
+then deploy. On a **git checkout** `rollback.sh` does check the nested
+`vidra-core` out at the target tag, so the target's compose file — and its
+Postgres image — come back with it.
+
 ### Secret rotation
 
 `ATProtoKEK()` and `MFAKEK()` in `vidra-core/internal/config/config.go:1257-1274`

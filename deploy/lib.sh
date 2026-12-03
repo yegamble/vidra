@@ -35,6 +35,8 @@
 #                          record this tree cannot carry yet; never fatal
 #   release_mapping_check ROOT MODE CORE USER SEARCH
 #                          exit 0 when releases/ allows this tag triple
+#   postgres_major_check   0 when the model starts the bundled postgres on the
+#                          major its data directory is at; 1 mismatch, 2 unknown
 
 # Keep the lock on the same open file description as the caller. A Python or
 # Go parent can pass any descriptor; standalone Bash 3.2 reserves descriptor 9.
@@ -782,5 +784,137 @@ EOF
     0) return 0 ;;
     3) log "release mapping NOT verified (WARNING above) — continuing"; return 0 ;;
   esac
+  return 1
+}
+
+# --- the bundled Postgres major ----------------------------------------------
+#
+# THE FAILURE THIS CLOSES (measured, on a lab copy of a real upgrade): a
+# component release moved the bundled postgres image from major 18 to 19 inside
+# vidra-core/docker-compose.yml, which the meta compose `include`s. Nothing in
+# the deploy looked at it. The dump ran, the pull ran, and then step 3's
+# `run --rm migrate` — which starts its dependencies and RECREATES any whose
+# definition changed — replaced the postgres container with a 19 server. A
+# PostgreSQL server refuses a data directory initialised by another major, so it
+# crash-looped, the api answered /readyz 503, and the database stayed down until
+# an operator re-created postgres from the old compose file. The 18 data was
+# intact the whole time; only the image was wrong.
+#
+# A major change is a dump-and-restore (see "PostgreSQL major upgrades" in
+# deploy/README.md), never something compose can do by recreating a container.
+# So this compares the major the DATA is at with the major the rendered model
+# would START, while both are still only being read.
+
+# pg_running_major CID — the major of the data directory the running container
+# is serving, or nothing.
+#
+# $PGDATA/PG_VERSION first: it is the data directory's own record of which major
+# initialised it — the exact file a new server checks before refusing to start —
+# and reading it needs no credentials. `$PGDATA` is expanded INSIDE the
+# container because the official 18+ images put it in a per-major subdirectory
+# (/var/lib/postgresql/18/docker); every image derived from them sets it.
+# `SHOW server_version_num` is the fallback for a custom image that does not: a
+# running server is necessarily the major of the data it opened, so the two
+# answers cannot disagree, they only differ in what they need to work.
+pg_running_major() {
+  local cid="$1" v=""
+  v="$(docker exec "$cid" sh -c 'cat "$PGDATA/PG_VERSION"' 2>/dev/null | tr -d '[:space:]')" || v=""
+  case "$v" in ''|*[!0-9]*) v="" ;; esac
+  if [ -z "$v" ]; then
+    v="$(docker exec "$cid" psql -U "$(env_get POSTGRES_USER vidra)" -d "$(env_get POSTGRES_DB vidra)" -tA -c 'SHOW server_version_num' 2>/dev/null | tr -d '[:space:]')" || v=""
+    case "$v" in
+      ''|*[!0-9]*) v="" ;;
+      *) v="$(( 10#$v / 10000 ))" ;;
+    esac
+  fi
+  printf '%s' "$v"
+}
+
+# pg_target_image — the image the rendered model gives the postgres service.
+# Prints nothing when the model has no postgres service (nothing would start
+# one); exits non-zero when the model does not render or cannot be parsed.
+# `config --format json` + python3 rather than grepping YAML: the image can come
+# from either file in an `include`, an overlay or an interpolated variable, and
+# only the render knows which one won.
+pg_target_image() {
+  local json
+  json="$("${COMPOSE[@]}" config --format json 2>/dev/null)" || return 1
+  printf '%s' "$json" | python3 -c 'import json, sys
+svc = (json.load(sys.stdin).get("services") or {}).get("postgres") or {}
+print(svc.get("image") or "")'
+}
+
+# pg_image_major IMAGE — the PostgreSQL major IMAGE would run, or nothing.
+#
+# The image's own PG_MAJOR first, when it is already local: every official
+# postgres image sets it, and so does every custom image built FROM one, whose
+# own tag (`ops/pg-custom:2.4`) is not a PostgreSQL version at all. Otherwise the
+# tag, but only for a repository actually named `postgres` and only when the tag
+# STARTS with a number (`19`, `19-alpine`, `19.1-bookworm`, also with a
+# `@sha256:` pin after it). A floating tag (`latest`, `alpine`), a bare digest or
+# any other repository yields nothing: guessing there is how a check like this
+# ends up passing the one deploy it exists to stop.
+pg_image_major() {
+  local img="$1" m="" ref tag
+  m="$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$img" 2>/dev/null \
+        | sed -n 's/^PG_MAJOR=//p' | head -n1)" || m=""
+  case "$m" in ''|*[!0-9]*) m="" ;; esac
+  if [ -z "$m" ]; then
+    ref="${img%%@*}"
+    case "${ref##*/}" in
+      postgres:*)
+        tag="${ref##*:}"
+        m="${tag%%[!0-9]*}"
+        ;;
+    esac
+  fi
+  printf '%s' "$m"
+}
+
+# postgres_major_check — 0: same major, or nothing to compare (logged);
+# 1: the model would start a different major on this data; 2: cannot tell.
+# For 1 and 2 the sentence to print is left in PG_MAJOR_FINDING; WHAT to do with
+# a 2 is the caller's decision (deploy.sh refuses, rollback.sh warns).
+# Needs COMPOSE and EXTERNAL_POSTGRES from vidra_compose_chain. Reads only.
+# shellcheck disable=SC2034  # PG_MAJOR_FINDING is the callers' to print.
+postgres_major_check() {
+  local cid running image target
+  PG_MAJOR_FINDING=""
+  if [ "${EXTERNAL_POSTGRES:-0}" -eq 1 ]; then
+    log "VIDRA_EXTERNAL_POSTGRES=true — no bundled postgres here, so its major is your provider's business. Skipping the Postgres major check."
+    return 0
+  fi
+  cid="$("${COMPOSE[@]}" ps -q postgres 2>/dev/null | head -n1)" || cid=""
+  if [ -z "$cid" ]; then
+    if "${COMPOSE[@]}" ps -aq postgres 2>/dev/null | grep -q .; then
+      PG_MAJOR_FINDING="a postgres container exists but is not running, so the major of its data directory cannot be read."
+      return 2
+    fi
+    log "no postgres container yet (first deploy on this host) — no data directory, nothing to compare. Skipping the Postgres major check."
+    return 0
+  fi
+  running="$(pg_running_major "$cid")"
+  if [ -z "$running" ]; then
+    PG_MAJOR_FINDING="could not read the major of the RUNNING database (neither \$PGDATA/PG_VERSION nor 'SHOW server_version_num' answered in container $cid)."
+    return 2
+  fi
+  if ! image="$(pg_target_image)"; then
+    PG_MAJOR_FINDING="could not render the compose model ('${COMPOSE[*]} config --format json' failed), so the postgres image it would start is unknown."
+    return 2
+  fi
+  if [ -z "$image" ]; then
+    log "the compose model has no postgres service, so nothing would replace the running one. Skipping the Postgres major check."
+    return 0
+  fi
+  target="$(pg_image_major "$image")"
+  if [ -z "$target" ]; then
+    PG_MAJOR_FINDING="the running database is PostgreSQL $running, but the major of the image the model would start ($image) cannot be determined: it is not local with a PG_MAJOR, and its tag does not name one. Run 'docker pull $image' (pulling changes nothing that is running) and re-run, so its PG_MAJOR can be read."
+    return 2
+  fi
+  if [ "$running" = "$target" ]; then
+    log "Postgres major OK: the data directory is PostgreSQL $running and the model starts $image (PostgreSQL $target)"
+    return 0
+  fi
+  PG_MAJOR_FINDING="the database's data directory was initialised by PostgreSQL $running, but the compose model would start the postgres service from $image (PostgreSQL $target). Compose recreates postgres as soon as anything that depends on it starts (the migration one-shot is first), and a PostgreSQL $target server refuses a data directory initialised by PostgreSQL $running: it would crash-loop and the database would be DOWN — api /readyz 503 — until postgres is re-created from the old image. The data itself would be intact. A major change is a dump-and-restore, not an image bump. See 'PostgreSQL major upgrades' in deploy/README.md."
   return 1
 }
