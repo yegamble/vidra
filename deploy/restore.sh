@@ -229,6 +229,48 @@ Option 1 changes nothing about how the site is served, which is what you want mi
 }
 require_caddyfile_local
 
+# THE BUNDLED POSTGRES MAJOR (postgres_major_check in deploy/lib.sh has the
+# measured failure; 'PostgreSQL major upgrades' in deploy/README.md the
+# runbook). restore.sh is the tool that RELOADS a database, and after the reload
+# it runs the migration one-shot and then `up -d`, both of which recreate
+# postgres from the model on disk. If that model names
+# a different major than the data directory already running, the recreate is a
+# crash loop: a PostgreSQL N server refuses an N-1 data directory, the database
+# is down, and nothing this script does afterwards can reach it. deploy.sh and
+# rollback.sh already gate on this; the tree #508 warned about ("do not run
+# restore.sh from it") must be refused by restore.sh itself, not by the
+# operator's memory.
+#
+# The runbook's own use is NOT a mismatch: dumping with the old major, giving
+# the new major an EMPTY volume and restoring into it means the running server
+# is already the new major, equal to the image, so the check passes (rc 0). A
+# dump taken by an OLDER major is likewise fine — that is what a major upgrade
+# is — and is never compared here.
+#
+# MISMATCH refuses, before the confirmation prompt and long before the drop.
+# UNKNOWN only warns: restore is the recovery tool, and a finding may only stop
+# what it PREDICTS. An unreadable version (stopped container, orphan volume, an
+# image that will not say its major) predicts nothing, and a recovery that is
+# blocked by a lint can make an outage longer. The "postgres is not running"
+# refusal below still catches the cases where there is nothing to restore into.
+require_postgres_major() {
+  local rc=0
+  # A stale lib.sh (this script copied onto an older install mid-incident) is
+  # "not checked", never a refusal: it predicts nothing about the database, and
+  # rollback.sh makes the same call.
+  if ! declare -F postgres_major_check >/dev/null; then
+    printf '[restore] WARNING: the Postgres major was NOT checked: deploy/lib.sh predates postgres_major_check (it is from an older revision than this restore.sh). Continuing.\n' >&2
+    return 0
+  fi
+  postgres_major_check || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    1) die "REFUSING TO RESTORE: ${PG_MAJOR_FINDING} Nothing was stopped, dropped or restored; the running stack is untouched." ;;
+  esac
+  printf '[restore] WARNING: the Postgres major was NOT checked: %s Continuing — if the model on disk starts a different major than the data directory is at, the steps after the reload will take the database down.\n' "$PG_MAJOR_FINDING" >&2
+}
+require_postgres_major
+
 # --- CONFIRMATION --------------------------------------------------------------
 # Two accepted forms, because the two callers are different: a human at a
 # terminal passes --yes after reading the warning; an automated drill (the
@@ -253,8 +295,18 @@ EOF
   exit 1
 fi
 
-PG_CID="$("${COMPOSE[@]}" ps -q postgres || true)"
-[ -n "$PG_CID" ] || die "the postgres service is not running — start it first: ${COMPOSE[*]} up -d postgres"
+# Why the advice is conditional: `up -d postgres` RECONCILES the container with
+# the model on disk, i.e. creates or recreates it from the image the tree names.
+# That is exactly right for an empty volume that should get the major this tree
+# names (the major-upgrade runbook), and for a tree that still matches the data
+# directory. It is the crash loop postgres_major_check exists to prevent when
+# the tree names a different major than the data an existing volume holds — and
+# the check above could not tell when the container is stopped or gone.
+require_postgres_running() {
+  PG_CID="$("${COMPOSE[@]}" ps -q postgres || true)"
+  [ -n "$PG_CID" ] || die "the postgres service is not running. If a postgres container exists but is stopped, start THAT one: ${COMPOSE[*]} start postgres. Run '${COMPOSE[*]} up -d postgres' only if this tree still matches the data directory's PostgreSQL major (nothing newer unpacked or checked out), or the postgres volume is new and empty and this tree names the major you want it initialised with — 'up -d' recreates postgres from the tree on disk, and a different major than an existing data directory crash-loops. See 'PostgreSQL major upgrades' in deploy/README.md. Nothing was changed."
+}
+require_postgres_running
 
 # --- normalise the archive to an uncompressed file INSIDE the container --------
 # pg_restore -j (parallel) requires a SEEKABLE archive: it cannot read from a
@@ -291,7 +343,7 @@ docker cp "$HOST_TMP" "${PG_CID}:${CONTAINER_TMP}"
 # Validate BEFORE dropping anything. A corrupt archive discovered after the drop
 # leaves the instance with no database at all.
 docker exec -i "$PG_CID" pg_restore -l "$CONTAINER_TMP" > /dev/null \
-  || die "archive is not a readable custom-format dump — nothing was dropped"
+  || die "archive is not a readable custom-format dump (or was written by a newer pg_dump than this server's pg_restore can read — see its message above) — nothing was dropped"
 
 # --- schema preflight: can the PINNED images reach this dump's schema? ---------
 # THE FAILURE THIS CLOSES (A38 rehearsal, 2026-09-07, run 13). Everything below
