@@ -19,7 +19,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote, urlsplit
 
 
-BLOCK = 256 * 1024
+# The largest range served: the frozen 1 MiB chunker (spec 0.5). Kubo reads a
+# URLStore leaf in one range of the chunk size, so this must equal the
+# publisher's blockSize; a smaller cap answers 416 to every whole-leaf read.
+BLOCK = 1024 * 1024
 MANIFEST_LIMIT = 2 * 1024 * 1024
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 DIGEST = r"[0-9a-f]{64}"

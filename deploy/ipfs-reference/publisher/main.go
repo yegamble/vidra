@@ -141,7 +141,12 @@ func (p publisher) stage(ctx context.Context, m manifest, files map[string]objec
 		writer.CloseWithError(err)
 		result <- err
 	}()
-	const add = "add?nocopy=true&pin=false&cid-version=1&raw-leaves=true&recursive=true&wrap-with-directory=true&progress=false"
+	// The chunker is frozen (spec 0.5) and is the same size stream() hashes
+	// in and origin.py serves per range: Kubo records it in every block
+	// reference, so a root added at Kubo's 256 KiB default never equals a
+	// 1 MiB rebuild of the same bytes.
+	add := "add?nocopy=true&pin=false&cid-version=1&raw-leaves=true&recursive=true&wrap-with-directory=true&progress=false" +
+		"&chunker=size-" + strconv.Itoa(blockSize)
 	resp, err := p.rpcRequest(ctx, add, reader, form.FormDataContentType())
 	if err != nil {
 		reader.Close()

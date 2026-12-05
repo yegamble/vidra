@@ -14,7 +14,9 @@ import (
 	"strings"
 )
 
-const blockSize = 256 << 10
+// blockSize is the frozen 1 MiB chunker (spec 0.5). origin.py's BLOCK must
+// equal it, or Kubo's whole-leaf range reads are refused with 416.
+const blockSize = 1 << 20
 
 var (
 	uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
