@@ -1,0 +1,60 @@
+# Same-origin IPFS gateway: OPEN. Mount this file at /etc/caddy/ipfs-reference.caddy
+# in place of deploy/Caddyfile.ipfs-gateway.off only once the reference profile
+# (Kubo on a network only Caddy joins, Gateway.NoFetch=true,
+# Gateway.DeserializedResponses=false) is running. The rules are the 2026-12-05
+# gateway ruling, section 0.4 of
+# docs/superpowers/specs/2026-09-20-ipfs-reference-pinning-design.md.
+#
+# The browser checks every byte it gets from here against a CID, so this door
+# serves only responses that CAN be checked: raw blocks and CAR files. A
+# deserialized response (a file, a directory listing, an HTML page) would be
+# trusted on Kubo's word and rendered on THIS origin, next to the session cookie.
+handle /ipfs/* {
+	# `defer` applies these as the response is written, i.e. AFTER
+	# reverse_proxy copied Kubo's headers. Without it Kubo's
+	# `Cache-Control: public, max-age=29030400, immutable` would be sent
+	# ALONGSIDE ours, and a shared cache could keep a block that withdrawal
+	# has since removed. nosniff stops a browser rendering a raw block as HTML.
+	# Set-Cookie is stripped: nothing on this path may touch the session.
+	header {
+		defer
+		Cache-Control "private, no-store"
+		X-Content-Type-Options nosniff
+		-Set-Cookie
+	}
+
+	# GET and HEAD only, as ruled. Kubo's gateway has no write path anyone
+	# should reach from the internet.
+	@ipfs_method not method GET HEAD
+	handle @ipfs_method {
+		header Allow "GET, HEAD"
+		respond 405
+	}
+
+	# Verifiable responses only: Kubo picks the response type from ?format= and
+	# falls back to Accept, so a request must name raw or CAR in one of them,
+	# and any OTHER ?format= is refused outright (it would win over Accept).
+	@ipfs_other_format {
+		query format=*
+		not query format=raw format=car
+	}
+	handle @ipfs_other_format {
+		respond 406
+	}
+	@ipfs_unverifiable {
+		not {
+			header Accept *application/vnd.ipld.raw*
+			header Accept *application/vnd.ipld.car*
+		}
+		not query format=raw format=car
+	}
+	handle @ipfs_unverifiable {
+		respond 406
+	}
+
+	# NO `encode`: CAR and raw blocks are content-addressed bytes, and Range
+	# requests must reach Kubo untouched.
+	handle {
+		reverse_proxy ipfs-reference-kubo:8080
+	}
+}

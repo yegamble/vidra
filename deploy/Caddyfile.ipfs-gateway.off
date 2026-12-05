@@ -1,0 +1,9 @@
+# Same-origin IPFS gateway: CLOSED (the default).
+#
+# docker-compose.prod.yml bind-mounts this file at /etc/caddy/ipfs-reference.caddy
+# and deploy/Caddyfile imports it at the top of the site block. While it is the
+# mounted file, /ipfs/* answers 404 and nothing reaches the reference Kubo node.
+# deploy/Caddyfile.ipfs-gateway.on is the open form (spec 2026-09-20, ruling 0.4).
+handle /ipfs/* {
+	respond 404
+}

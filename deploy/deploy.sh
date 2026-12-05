@@ -283,6 +283,20 @@ require_real_domain() {
   [ "$matched" -eq 1 ] || die "deploy/Caddyfile.local serves '${site}' but PUBLIC_BASE_URL in $ENV_FILE is '${origin}' (host '${host}'). Caddy would answer on one hostname while the api mints links, OAuth callbacks and federation actor ids for the other. Fix whichever is wrong (re-run 'vidra setup' to regenerate the Caddyfile from PUBLIC_BASE_URL)."
 }
 
+# warn_missing_ipfs_import — a Caddyfile.local rendered before deploy/Caddyfile
+# grew section 0 lacks the gateway import. That is NOT a reason to stop: it
+# routes /ipfs/* to the frontend exactly as before, which is the closed state.
+# But the operator who later opens the gateway would mount the snippet into a
+# site that never reads it, and /ipns + /routing/v1 are not explicitly denied.
+# So: WARN, name the fix, and carry on (a hygiene finding must not block a
+# deploy it does not predict will fail).
+warn_missing_ipfs_import() {
+  local f="$REPO_ROOT/deploy/Caddyfile.local"
+  [ -f "$f" ] || return 0
+  grep -qE '^[[:space:]]*import[[:space:]]+/etc/caddy/ipfs-reference' "$f" && return 0
+  printf '[deploy] WARNING: deploy/Caddyfile.local has no "import /etc/caddy/ipfs-reference*.caddy" line, so it predates the same-origin IPFS gateway section of deploy/Caddyfile. Nothing changes for this deploy, but /ipns/* and /routing/v1/* are not explicitly refused and the gateway can never be opened. Re-render it (hand edits to Caddyfile.local are not kept; the env file is):\n  vidra setup --template env/production.env.example --yes\n' >&2
+}
+
 # resolve_host <name> — every A record, one per line, using whatever resolver
 # tool the host has. getent is the Linux default (and honours /etc/hosts, which
 # a split-horizon setup may rely on); dig and host cover macOS and minimal
@@ -453,11 +467,13 @@ case "$TLS_MODE" in
   plain-http)
     require_caddyfile_local
     require_real_domain
+    warn_missing_ipfs_import
     log "VIDRA_TLS_MODE=plain-http — Caddy serves this instance over PLAIN HTTP, so SKIPPING the DNS preflight only: a lab/LAN origin is legitimately an IP or an internal name, and neither has an A record pointing at a public address. The Caddyfile checks above still ran — a site address that disagrees with PUBLIC_BASE_URL breaks a lab exactly as it breaks a public site, and is the likeliest way a hand-edited lab config goes wrong. There is no certificate and no transport encryption on this deployment."
     ;;
   *)
     require_caddyfile_local
     require_real_domain
+    warn_missing_ipfs_import
     require_dns_points_here
     ;;
 esac
@@ -867,6 +883,10 @@ reload_caddy() {
     if mounted="$("${COMPOSE[@]}" exec -T caddy cat "$host_site" 2>/dev/null)"; then
       stale=0
       if [ "$mounted" != "$(cat "$REPO_ROOT/deploy/Caddyfile.local")" ]; then stale=1; fi
+      # The gateway snippet is a bind mount too. A container that predates it
+      # has no such file at all, which is just as stale.
+      if [ "$("${COMPOSE[@]}" exec -T caddy cat /etc/caddy/ipfs-reference.caddy 2>/dev/null || true)" \
+        != "$(cat "$REPO_ROOT/deploy/Caddyfile.ipfs-gateway.off")" ]; then stale=1; fi
       if [ "${LOCAL_ATPROTO_PDS:-0}" = 1 ]; then
         wrapper="$("${COMPOSE[@]}" exec -T caddy cat /etc/caddy/Caddyfile)" || return 1
         if [ "$wrapper" != "$(cat "$REPO_ROOT/deploy/Caddyfile.atproto-pds")" ]; then stale=1; fi
