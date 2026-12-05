@@ -1,0 +1,74 @@
+# Same-origin IPFS gateway: OPEN. Mount this file at /etc/caddy/ipfs-reference.caddy
+# in place of deploy/Caddyfile.ipfs-gateway.off only once the reference profile
+# (Kubo on a network only Caddy joins, Gateway.NoFetch=true,
+# Gateway.DeserializedResponses=false) is running. The rules are the 2026-12-05
+# gateway ruling, section 0.4 of
+# docs/superpowers/specs/2026-09-20-ipfs-reference-pinning-design.md.
+#
+# The browser checks every byte it gets from here against a CID, so this door
+# serves only responses that CAN be checked: raw blocks and CAR files. A
+# deserialized response (a file, a directory listing, an HTML page) would be
+# trusted on Kubo's word and rendered on THIS origin, next to the session cookie.
+handle /ipfs/* {
+	# `defer` applies these as the response is written, i.e. AFTER
+	# reverse_proxy copied Kubo's headers. Without it Kubo's
+	# `Cache-Control: public, max-age=29030400, immutable` would be sent
+	# ALONGSIDE ours, and a shared cache could keep a block that withdrawal
+	# has since removed. nosniff stops a browser rendering a raw block as HTML.
+	# Set-Cookie is stripped: nothing on this path may touch the session.
+	header {
+		defer
+		Cache-Control "private, no-store"
+		X-Content-Type-Options nosniff
+		-Set-Cookie
+	}
+
+	# GET and HEAD only, as ruled. Kubo's gateway has no write path anyone
+	# should reach from the internet.
+	@ipfs_method not method GET HEAD
+	handle @ipfs_method {
+		header Allow "GET, HEAD"
+		respond 405
+	}
+
+	# One ?format= value, the one Caddy validates below. The `query` matcher
+	# passes if ANY value of a repeated key matches, while Kubo reads the first,
+	# so `?format=tar&format=raw` would pass here and be served as tar. `uri
+	# query` SETs the key to ONE value, and {query.format} joins repeated values
+	# with commas ("tar,raw"), which is neither raw nor car: a repeated format
+	# is refused below, and what is checked is exactly what is forwarded.
+	# (Measured on Caddy 2.11.4, encoded keys like `form%61t` included.)
+	@ipfs_has_format query format=*
+	uri @ipfs_has_format query format {query.format}
+
+	# Verifiable responses only: Kubo picks the response type from ?format= and
+	# falls back to Accept, so a request must name raw or CAR in one of them,
+	# and any OTHER ?format= is refused outright (it would win over Accept).
+	@ipfs_other_format {
+		query format=*
+		not query format=raw format=car
+	}
+	handle @ipfs_other_format {
+		respond 406
+	}
+	@ipfs_unverifiable {
+		not {
+			header Accept *application/vnd.ipld.raw*
+			header Accept *application/vnd.ipld.car*
+		}
+		not query format=raw format=car
+	}
+	handle @ipfs_unverifiable {
+		respond 406
+	}
+
+	# NO `encode`: CAR and raw blocks are content-addressed bytes, and Range
+	# requests must reach Kubo untouched. The viewer's session cookie and any
+	# bearer token are this site's credentials, not the node's: never forward them.
+	handle {
+		reverse_proxy ipfs-reference-kubo:8080 {
+			header_up -Cookie
+			header_up -Authorization
+		}
+	}
+}

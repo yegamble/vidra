@@ -685,6 +685,12 @@ services:
       # Editing it does NOT recreate this container (same image, same mount), so
       # deploy.sh follows `up -d` with an explicit `caddy reload`.
       - ./deploy/Caddyfile.local:/etc/caddy/Caddyfile:ro
+      # The same-origin /ipfs/* gateway, imported by deploy/Caddyfile. ALWAYS the
+      # closed form (404) here, so merging the gateway changes nothing for an
+      # existing deployment; deploy/Caddyfile.ipfs-gateway.on is the open form.
+      # A committed file, so a bundle or checkout update replaces its inode:
+      # deploy.sh's reload step compares it like Caddyfile.local.
+      - ./deploy/Caddyfile.ipfs-gateway.off:/etc/caddy/ipfs-reference.caddy:ro
       # ACME account key + issued certificates. MUST be a named volume: an
       # ephemeral /data means a fresh certificate order on every `up -d`, and
       # Let's Encrypt's duplicate-certificate limit (5/week) is reached in a
