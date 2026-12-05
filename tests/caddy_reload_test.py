@@ -6,7 +6,7 @@ import unittest
 
 
 class CaddyReloadTests(unittest.TestCase):
-    def run_reload(self, stale, recreate_fails=False, snippet_stale=False):
+    def run_reload(self, stale, recreate_fails=False, snippet_stale=False, model='off'):
         source = (Path(__file__).resolve().parents[1] / 'deploy/deploy.sh').read_text()
         function = 'reload_caddy() {' + source.split('reload_caddy() {', 1)[1].split('\n}', 1)[0] + '\n}'
         with tempfile.TemporaryDirectory() as tmp:
@@ -14,10 +14,13 @@ class CaddyReloadTests(unittest.TestCase):
             (root / 'deploy').mkdir()
             (root / 'deploy/Caddyfile.local').write_text('new site\n')
             (root / 'mounted').write_text('old site\n' if stale else 'new site\n')
-            (root / 'deploy/Caddyfile.ipfs-gateway.off').write_text('new snippet\n')
-            (root / 'mounted-snippet').write_text('old snippet\n' if snippet_stale else 'new snippet\n')
+            (root / 'deploy/Caddyfile.ipfs-gateway.off').write_text('closed snippet\n')
+            (root / 'deploy/Caddyfile.ipfs-gateway.on').write_text('open snippet\n')
+            src = root / f'deploy/Caddyfile.ipfs-gateway.{model}'
+            (root / 'mounted-snippet').write_text('old snippet\n' if snippet_stale else src.read_text())
             script = '''set -euo pipefail
 REPO_ROOT="$1"
+SNIPPET_SRC="$2"
 cd "$REPO_ROOT"
 COMPOSE=(compose)
 log() { :; }
@@ -28,19 +31,22 @@ compose() {
     [ "$2 $3 $4 $5 $6 $7" = '-d --no-build --no-deps --force-recreate caddy ' ] || return 90
     RECREATE_RESULT
     cp deploy/Caddyfile.local mounted
-    cp deploy/Caddyfile.ipfs-gateway.off mounted-snippet
+    cp "$SNIPPET_SRC" mounted-snippet
+  elif [ "$1 $2 $3 $4" = 'config --format json caddy' ]; then
+    printf '{"services":{"caddy":{"volumes":[{"target":"/etc/caddy/Caddyfile","source":"x"},{"target":"/etc/caddy/ipfs-reference.caddy","source":"%s"}]}}}' "$SNIPPET_SRC"
   elif [ "$4 ${5-}" = 'cat /etc/caddy/ipfs-reference.caddy' ]; then
     cat mounted-snippet
   elif [ "$4" = cat ]; then
     cat mounted
   elif [ "$4" = caddy ]; then
-    cmp -s mounted deploy/Caddyfile.local && cmp -s mounted-snippet deploy/Caddyfile.ipfs-gateway.off
+    cmp -s mounted deploy/Caddyfile.local && cmp -s mounted-snippet "$SNIPPET_SRC"
   else return 91
   fi
 }
 '''.replace('    RECREATE_RESULT', '    return 7' if recreate_fails else '    :')
             script = script.replace('$6 $7', '${6-} ${7-}')
-            p = subprocess.run(['bash', '-c', script + function + '\nreload_caddy', 'test', tmp], capture_output=True)
+            p = subprocess.run(['bash', '-c', script + function + '\nreload_caddy', 'test', tmp, str(src)],
+                               capture_output=True)
             return p.returncode, (root / 'calls').read_text()
 
     def test_replaced_file_recreates_only_caddy_before_reload(self):
@@ -62,6 +68,13 @@ compose() {
         code, calls = self.run_reload(False, snippet_stale=True)
         self.assertEqual(code, 0)
         self.assertIn('up -d --no-build --no-deps --force-recreate caddy', calls)
+
+    def test_open_snippet_named_by_the_model_is_not_stale(self):
+        # Once a profile mounts the open form, comparing against the closed
+        # file would recreate Caddy on every single deploy.
+        code, calls = self.run_reload(False, model='on')
+        self.assertEqual(code, 0)
+        self.assertNotIn('up ', calls)
 
 
 class IpfsImportWarningTests(unittest.TestCase):

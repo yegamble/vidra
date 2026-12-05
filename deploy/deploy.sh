@@ -873,8 +873,17 @@ step "5/6 reload Caddy"
 # prevent, and neither is visible in the loopback probes below — they connect
 # to api and frontend directly, behind Caddy.
 reload_caddy() {
-  local attempt mounted host_site=/etc/caddy/Caddyfile wrapper stale
+  local attempt mounted host_site=/etc/caddy/Caddyfile wrapper stale snippet_src
   if [ "${LOCAL_ATPROTO_PDS:-0}" = 1 ]; then host_site=/etc/caddy/vidra-site; fi
+  # Which file feeds the gateway snippet is the compose model's call (the
+  # closed form today; a profile may mount the open one), so read the source
+  # the RENDERED model names rather than hard-coding one: comparing against
+  # the wrong file would recreate Caddy on every deploy. Empty = not mounted.
+  snippet_src="$("${COMPOSE[@]}" config --format json caddy 2>/dev/null | python3 -c '
+import json, sys
+vols = json.load(sys.stdin)["services"]["caddy"].get("volumes", [])
+print(next((v["source"] for v in vols if v.get("target") == "/etc/caddy/ipfs-reference.caddy"), ""))
+' 2>/dev/null || true)"
   for attempt in 1 2 3 4 5; do
     # Setup promotes files with an atomic rename. A file bind mount retains
     # the old inode, so reload can succeed while serving the previous domain
@@ -885,8 +894,8 @@ reload_caddy() {
       if [ "$mounted" != "$(cat "$REPO_ROOT/deploy/Caddyfile.local")" ]; then stale=1; fi
       # The gateway snippet is a bind mount too. A container that predates it
       # has no such file at all, which is just as stale.
-      if [ "$("${COMPOSE[@]}" exec -T caddy cat /etc/caddy/ipfs-reference.caddy 2>/dev/null || true)" \
-        != "$(cat "$REPO_ROOT/deploy/Caddyfile.ipfs-gateway.off")" ]; then stale=1; fi
+      if [ -n "$snippet_src" ] && [ "$("${COMPOSE[@]}" exec -T caddy cat /etc/caddy/ipfs-reference.caddy 2>/dev/null || true)" \
+        != "$(cat "$snippet_src")" ]; then stale=1; fi
       if [ "${LOCAL_ATPROTO_PDS:-0}" = 1 ]; then
         wrapper="$("${COMPOSE[@]}" exec -T caddy cat /etc/caddy/Caddyfile)" || return 1
         if [ "$wrapper" != "$(cat "$REPO_ROOT/deploy/Caddyfile.atproto-pds")" ]; then stale=1; fi

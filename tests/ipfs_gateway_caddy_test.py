@@ -75,6 +75,19 @@ class GatewayWhenOn(unittest.TestCase):
         self.assertIn('X-Content-Type-Options nosniff', hdr)
         self.assertIn('-Set-Cookie', hdr)
 
+    def test_repeated_format_is_collapsed_before_it_is_checked(self):
+        # The query matcher passes if ANY value matches; Kubo reads one. The
+        # rewrite to ONE value must come before the raw/CAR checks.
+        rewrite = self.body.index('uri @ipfs_has_format query format {query.format}')
+        self.assertIn('@ipfs_has_format query format=*', self.body)
+        self.assertLess(rewrite, self.body.index('handle @ipfs_other_format'))
+        self.assertLess(rewrite, self.body.index('handle @ipfs_unverifiable'))
+
+    def test_site_credentials_never_reach_the_node(self):
+        proxy = re.search(r'reverse_proxy \S+ \{([^}]*)\}', self.body).group(1)
+        self.assertIn('header_up -Cookie', proxy)
+        self.assertIn('header_up -Authorization', proxy)
+
     def test_proxies_only_the_reference_gateway_and_never_compresses(self):
         self.assertEqual(re.findall(r'reverse_proxy (\S+)', self.body), ['ipfs-reference-kubo:8080'])
         self.assertNotIn('encode', self.body)
