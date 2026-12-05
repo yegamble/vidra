@@ -1,7 +1,16 @@
 # The IPFS mirror and the disk: pin less first, pin by reference maybe — design
 
-Date: 2026-09-20 · Decision recorded: 2026-10-13 · Status: **Tier A approved;
-Tier B deferred; beta measurement pending** · Repos: vidra-core (C), vidra (M), vidra-user (U)
+Date: 2026-09-20 · Decisions recorded: 2026-10-13, 2026-12-05 · Status: **Tier A
+approved; reference pinning authorised to build on 2026-12-05 in the shape ruled
+in section 0 — the 2026-10-13 deferral of Tier B is superseded; D1, D3 and D4
+remain unruled** · Repos: vidra-core (C), vidra (M), vidra-user (U)
+
+> **Superseded on 2026-12-05 (Tier B deferral only).** The owner's instruction of
+> 2026-12-05 authorises building reference pinning; section 0 records it and the
+> rulings that go with it. Where section 0 and sections 1–14 disagree, **section 0
+> governs**. The 2026-10-13 decision below is kept unchanged as history; its D5
+> ruling (download MP4s are not pinned) is not changed by anything ruled on
+> 2026-12-05.
 
 > **Decision (2026-10-13).** The owner chose to build **Tier A** and then measure.
 > **D5: progressive download MP4s (and other non-HLS assets the HLS handlers never
@@ -22,13 +31,182 @@ vidra-core `400c1a8` / vidra `79a84cd` with file:line, **[measured]** in the lab
 spike recorded beside this document
 (`docs/evidence/ipfs-reference-pinning-spike-2026-09-20/`), **[sourced]** from a
 URL fetched on 2026-09-20, or **[unverified]**. The technical analysis retains its
-original source snapshots; the explicit October 13 decision above sets the
-approved scope. Section 12 separates that decision from the remaining choices.
+original source snapshots; the October 13 decision above set the approved scope
+until 2026-12-05, and section 0 sets it now. Section 12 separates the recorded
+decisions from the remaining choices.
 
 This is revision 3. Revisions 1 and 2 were each reviewed by four independent
 readers (backend, security, infrastructure, evidence audit) and each review found
 claims that were false and mechanisms that could not work. Section 14 lists them.
 That history is itself a finding, and it shapes the recommendation.
+
+## 0. Rulings of 2026-12-05 (supersede the Tier B deferral)
+
+Recorded on 2026-12-05. This section records what was ruled and nothing more;
+anything it does not mention is still governed by sections 1–14, and anything
+those sections say about Tier B that this section contradicts is superseded
+(0.7 lists the passages).
+
+### 0.1 Owner rulings
+
+Source for every owner ruling below: the owner's answers to the questions put in
+the design-council session of 2026-12-05. **Labels are quoted verbatim**; where
+the answer carried option text, that text is quoted too. Nothing here is
+stronger than the label.
+
+1. **Outcome:** **"Viewers play from IPFS"**.
+2. **Publication:** **"Hold-back, no opt-out (Recommended)"** — recorded with the
+   answer as: a video is enrolled only after K days with no open report; K
+   defaults to 7 and is an admin setting.
+3. **Chunk size:** **"1 MiB (Recommended)"**.
+4. **Egress cap:** **"25 GiB/day (Recommended)"**, admin-configurable. Its scope
+   is set by ruling 6.
+5. **Design:** **"Verified IPFS from my node (Recommended)"** — option text:
+   *"The browser fetches the video by content address from your node's gateway
+   and hash-checks every piece. Genuinely IPFS and portable to other nodes later,
+   but offloads nothing."*
+6. **Cap scope:** **"Cap swarm reads only (Recommended)"** — option text:
+   *"Viewer bytes replace normal HLS bytes one for one, so they get a throughput
+   limit but no daily cap. The 25 GiB/day applies to other IPFS peers and
+   enrolment, which are extra cost."*
+7. **Default:** **"Opt-in first, then decide (Recommended)"** — option text:
+   *"Viewers choose "Use IPFS"; an admin setting can make it the default. We
+   measure first-frame time before flipping it."*
+8. **Authorisation to build.** The owner's instruction in the same session, *"use
+   war room loop to start/continue work on this"*, authorises building reference
+   pinning. It supersedes the 2026-10-13 deferral of Tier B (D2 in section 12).
+
+**D1 and D3, as worded in section 12, were not separately ruled** and stay marked
+unruled. Ruling 3 chooses the chunk size of the design ruled here; it does not by
+its own text answer D3's alternatives as worded (a per-row chunker record for
+rows never pinned before, CIDs that differ by vintage). D4 was not asked.
+
+### 0.2 What this design does not do — state it plainly
+
+With one provider — the instance's own node, reading the instance's own bucket —
+every IPFS path still pulls every byte from that node and that bucket. **This
+design offloads nothing.** Public gateways are being withdrawn upstream
+(section 4). The product, its docs and its UI must never claim decentralised,
+peer-to-peer or "from the network" delivery, bandwidth savings, or that videos
+survive if the site is down.
+
+### 0.3 Council rulings, round 1 (chair; dissent named)
+
+- **Packaging:** a digest-pinned Compose profile `ipfs-reference` = origin +
+  reference Kubo + a level-triggered enroller. *(All seats converged.)*
+- **Ledger:** a core Postgres table `ipfs_reference_pins`, written only by the
+  enroller, which diffs the eligibility view against the ledger; no worker hooks.
+  *(Dissent: infrastructure, devil's advocate — host journal.)*
+- **The API and the worker never hold an add-capable Kubo token.** *(Converged.)*
+- **Origin:** a pooled DB connection, no byte cache; a positive approval cache of
+  at most 10 s is allowed. *(Dissent: architect, infrastructure, security on
+  parts.)*
+- **Budgets** split by consumer, with counters, and a persistent daily ceiling
+  surfaced as `degraded`. *(Dissent: core, infrastructure.)*
+- A **view-vs-anonymous-gate parity test** in the required integration lane, a
+  **withdrawal sweep**, and **creator disclosure**. *(Dissent: architect.)*
+- **Back up the Kubo repo and its identity;** the restore path must be covered.
+- A **Kubo pin-equality check in CI now.** *(Dissent: devil's advocate.)*
+
+### 0.4 Council rulings, round 2 (design A)
+
+- **Gateway:** a same-origin `handle /ipfs/*` in Caddy → the reference Kubo
+  gateway, on a network only Caddy joins; the Kubo RPC is never reachable from
+  Caddy, the api or the worker. `Gateway.NoFetch=true`,
+  `DeserializedResponses=false`. GET/HEAD only; raw or CAR responses only;
+  `/ipns`, `/api` and `/routing/v1` denied; Caddy overwrites `Cache-Control` to
+  `private, no-store`; `nosniff`. *(Security proposed a separate hostname; ruled
+  same-origin: no new hostname, certificate or CORS.)*
+- **Contract:** a new core session field `ipfs_verified {root_cid, path,
+  gateway_path}`, sourced from the ledger; `ipfs_hls_url` keeps its current
+  meaning. An old vidra-user against a new core plays as today; a new vidra-user
+  against an old core shows no IPFS option.
+- **Player:** one loader seam in the existing hls.js engine (per-fallback-entry
+  `fLoader`/`pLoader`); verified-fetch dynamically imported only when IPFS is
+  selected, at an exact version pin, with `gateways` = the instance's own gateway
+  only and no routers. The native HLS engine never receives an IPFS URL and shows
+  no IPFS control. Any verification error or timeout falls back to the
+  authoritative HLS stream.
+- **Budgets:** gateway (viewer) reads get a throughput ceiling and no daily cap;
+  swarm and enrolment reads share the 25 GiB/day ceiling. Exhausting the swarm
+  budget must leave viewer playback working. No custom Caddy build for per-IP
+  limiting.
+- **Swarm announcement** stays an operator switch, default off. *(Security: keep
+  it off permanently.)*
+- **The API-proxied route** is kept for now. *(Dissent: architect — retire it one
+  release after the loader ships.)*
+- **Withdrawal removes the blocks**, not only the pin.
+- **QoE** gains a source `ipfs-verified`.
+- **Viewer wording.** hls.js path only: *"Playing over IPFS from this site's own
+  node. Your browser checks every piece against the video's content ID."*
+  Proxied path: *"Playing this instance's IPFS copy, served through this site. If
+  it's unavailable, playback switches to the regular stream."*
+
+### 0.5 Frozen before the first catalogue enrolment
+
+Changing any of these after the first catalogue enrolment re-reads the whole
+catalogue: the **1 MiB chunker** · **CID v1** · **raw leaves** ·
+**wrap-with-directory** · the **origin URL form** · the **oid derivation** · the
+**`/ipfs/` path namespace**.
+
+### 0.6 What is already built — the rest of this document is stale on it
+
+Sections 1, 11 and 12 describe Tier B as unbuilt. That is no longer true of the
+meta repo: checked against `vidra` `origin/main` at `871405e` on 2026-12-05, it
+carries **one-video, operator-approved reference tooling** (first commits
+2026-11-26) that this document never describes:
+
+- `deploy/ipfs-reference/prepare.py` + `PREPARATION.md` — prepares a candidate
+  manifest for one eligible native HLS generation (exact S3 VersionId, length and
+  SHA-256 per object, an opaque origin id), reading core's
+  `public.ipfs_public_reference_videos` view (vidra-core migration 0194).
+- `deploy/ipfs-reference/origin.py` and `runtime/native/` — a reference origin
+  that serves only approved objects at their recorded version; the native variant
+  is a separate, dormant-by-default Compose project that re-checks the
+  eligibility view around each read.
+- `deploy/ipfs-reference/publisher/` — a Go publisher that adds one approved
+  manifest with `nocopy`, CIDv1, raw leaves and wrap-with-directory, keeps a
+  journal, and reconciles/withdraws.
+- `deploy/ipfs-reference/runtime/` — systemd units for an isolated Kubo 0.43.0
+  node, offline by default, with a token-restricted loopback RPC, and
+  `network-mode.py` as the operator's offline/online switch.
+- `docker-compose.ipfs-reference-playback.yml` and
+  `docker-compose.ipfs-reference-status.yml` — overlays that hand the api a
+  read-only playback socket and an aggregate status file.
+- `tests/ipfs_reference_*_test.py` — unit suites for the above.
+
+How that tooling stands against the rulings, as read from the tree (not a
+review of it):
+
+- It is **per-video and operator-approved**; the ruled design is an automatic,
+  level-triggered enroller with a hold-back (0.1 ruling 2) and a core ledger
+  `ipfs_reference_pins` (0.3). No such table, no enroller, no `ipfs-reference`
+  Compose profile, no same-origin `/ipfs/*` Caddy handle and no `ipfs_verified`
+  session field were found (the last two by code search of vidra-core and
+  vidra-user).
+- **Its chunk size is not the frozen one.** The publisher's add sets no chunker,
+  so Kubo's 256 KiB default applies, and `publisher/manifest.go` fixes
+  `blockSize = 256 << 10`. Roots it produces will not equal a rebuild under the
+  frozen 1 MiB chunker (0.5).
+- The node's init script sets `Gateway.NoFetch` but not
+  `DeserializedResponses=false` (0.4).
+
+Whether to adapt or retire that tooling is not ruled here.
+
+### 0.7 Passages below that the 2026-12-05 rulings supersede
+
+| Where | What it said | Now |
+|---|---|---|
+| Header, the 2026-10-13 block, §1 item 3, §12 D2 | Tier B deferred, not to be built | Authorised (0.1 ruling 8) |
+| §6 diagram, §6.2, §6.3 | The worker adds by reference; the api serves `/ipfs-source/v1/<secret>/…` | A separate origin + reference Kubo + enroller in an `ipfs-reference` profile; the api and worker hold no add-capable token (0.3) |
+| §6.3 cache | "a stated TTL of a few seconds" | Positive approval cache at most 10 s, no byte cache (0.3) |
+| §6.3 limits, §7 "limit or daily egress budget" row | One daily egress budget that pauses the mirror | Viewer reads: throughput ceiling, no daily cap; swarm + enrolment share 25 GiB/day, surfaced as `degraded`; viewer playback survives swarm exhaustion (0.1 ruling 6, 0.3, 0.4) |
+| §6.5, §6.6 mode, §9 | `copy`/`reference` mode per instance on the existing node and `media_ipfs_pins` | A separate reference node and its own ledger table (0.3) |
+| §6.8 chunk size, §12 D3 recommendation | "The chunk size stays 256 KiB" | 1 MiB, frozen (0.1 ruling 3, 0.5); D3 as worded stays unruled |
+| §6.8 "No change to delivery" | Delivery unchanged | Viewers may play from the same-origin `/ipfs/*` gateway through the hls.js loader (0.1 rulings 1, 5, 7; 0.4) |
+| §8 last bullet | "the pinset is never backed up" | The reference Kubo repo and identity are backed up (0.3) |
+| §13 "What the player does mid-stream", "Serving speed … At 256 KiB" | Player behaviour unknown; eight ranged GETs per 2 MiB segment through the api | hls.js loader seam with fallback to authoritative HLS (0.4); 1 MiB chunker, frozen (0.5); Kubo's block reads go to the profile's origin (0.3) |
+| §11 PRs 8–15 | The Tier B build order, "only if D2 says so" | Superseded as a build order; the ruled shape is 0.3–0.5 |
 
 ## 1. What this is, and what it recommends
 
@@ -52,7 +230,9 @@ the moment, pinning stops at a point on local disk"*.
    the host manager cannot carry today, and it turns a disk cost into bucket egress
    that has to be limited — on an upstream that loses its maintainers on 2026-09-30
    (section 4). **This document recommends deciding Tier B only after Tier A has
-   been measured on beta** (section 12, D2). It remains deferred.
+   been measured on beta** (section 12, D2). *(Superseded 2026-12-05: building
+   reference pinning is authorised, in the shape section 0 records — a separate
+   reference node, not the mode of the existing mirror described in section 6.)*
 
 ## 2. Why pinning stops today
 
@@ -169,6 +349,16 @@ representations on — by construction; the first thing to do after F6 and F1 is
 measure it on beta** and record the number in `docs/`.
 
 ## 6. Tier B — reference pinning (a gated option)
+
+> **Read with section 0.** The Kubo facts measured in 6.1 still stand (at
+> 256 KiB; the per-block figures in T2 and T12 were measured at that chunk size
+> and are unmeasured at the frozen 1 MiB). The *placement* in 6.2–6.7 — the
+> worker adding by reference, the api serving the source route, a `copy` /
+> `reference` mode on the existing mirror node and its ledger — is superseded by
+> the 2026-12-05 council rulings (0.3–0.4). Their analysis of hazards (the
+> deleter table in 6.4, the RPC read-SSRF in 6.5, the anonymous demand trigger in
+> 6.7) was not ruled on and has not been re-reviewed against the ruled shape; do
+> not treat it as resolved.
 
 ```
    worker (as today)                         Kubo node                    viewer / peer
@@ -334,7 +524,9 @@ OpenAPI contract, outside the rate-limited group (`server.go:1440-1512`).
   request-rate limit, a concurrency semaphore, a per-object share so one object
   cannot take the whole allowance, and above them a **daily egress budget that
   pauses the mirror visibly** (component state, log line, gauge, cumulative bytes
-  served) rather than starving reads at random. The route cannot tell peers apart —
+  served) rather than starving reads at random. *(Budget split superseded
+  2026-12-05 — see 0.1 ruling 6 and 0.4: viewer reads get a throughput ceiling and
+  no daily cap; swarm and enrolment share the 25 GiB/day ceiling.)* The route cannot tell peers apart —
   its only client is the node — but **the node can**: Kubo's
   `Internal.Bitswap.MaxOutstandingBytesPerPeer`, `Gateway.MaxConcurrentRequests`,
   `Gateway.RetrievalTimeout` and `Gateway.MaxRequestDuration`, set by the manager's
@@ -558,8 +750,12 @@ repair.
   non-public bytes without authentication; its replicas copy regardless.
 - **The chunk size stays 256 KiB.** 1 MiB chunks cut origin requests four-fold
   (T7) but change every CID, and "the mode never changes a CID" is what makes
-  conversion and rollback safe. Section 12, D3.
-- No change to delivery or to the gateway probe.
+  conversion and rollback safe. Section 12, D3. *(Superseded 2026-12-05: the
+  reference design uses a 1 MiB chunker, frozen before the first catalogue
+  enrolment — 0.1 ruling 3, 0.5. D3 as worded stays unruled.)*
+- No change to delivery or to the gateway probe. *(Superseded 2026-12-05 for
+  delivery: viewers may play from the same-origin `/ipfs/*` gateway through the
+  hls.js loader, opt-in first — 0.1 rulings 1, 5, 7; 0.4.)*
 
 ## 7. Failure handling (Tier B)
 
@@ -577,7 +773,7 @@ normal delivery.
 | Add stream fails midway | F2 fails the row; orphan references are unpinned and the next gc removes them (T11a) |
 | Node cannot reach the source URL | The recurring probe latches "unreachable"; reference adds are refused with the reason; it clears by itself |
 | The route is reachable through the public URL | Core refuses or pauses reference mode and says why |
-| A limit or the daily egress budget is hit | The mirror reports itself paused; the requesting peer retries; viewers on the operator's gateway fall back |
+| A limit or the daily egress budget is hit | The mirror reports itself paused; the requesting peer retries; viewers on the operator's gateway fall back. *(Superseded 2026-12-05: viewer gateway reads have a throughput ceiling and no daily cap; the 25 GiB/day ceiling covers swarm and enrolment reads, is surfaced as `degraded`, and exhausting it must leave viewer playback working — 0.1 ruling 6, 0.3, 0.4)* |
 | App rollback with reference rows present | `rollback.sh` warns and requires an override; `deploy.sh` and `restore.sh` refuse below the floor |
 | Kubo is never updated again | The image is already pinned, and nothing here needs a newer one |
 
@@ -611,9 +807,21 @@ normal delivery.
   presigned query strings). `filestore/ls` is RPC-only and `Gateway.NoFetch=true` in
   both network modes (`001-configure-network-mode.sh:53`, `:73`). A copy of the
   datastore is an inventory of public object keys plus that secret — one more reason
-  the pinset is never backed up.
+  the pinset is never backed up. *(For the reference node, superseded
+  2026-12-05: the council ruled that its Kubo repo and identity are backed up and
+  that the restore path must be covered — 0.3. This bullet's description of what a datastore
+  holds was written for the earlier route design; what the reference node's
+  backup holds follows from the frozen origin URL form (0.5) and is not yet
+  written down.)*
 
 ## 9. Surfaces
+
+> *Written for the superseded mode-on-the-existing-node shape (see 0.7). The
+> surfaces the 2026-12-05 rulings add — the viewer's opt-in "Use IPFS" choice and
+> the admin setting that can make it the default (0.1 ruling 7), the hold-back K
+> (ruling 2), the egress cap (ruling 4), the viewer wording, creator disclosure,
+> the `ipfs_verified` session field and the `ipfs-verified` QoE source (0.3, 0.4)
+> — are recorded in section 0, not here.*
 
 - **Admin → IPFS (U):** the mode select (managed instances), "N videos stored as
   copies · M as references · index X of budget Y", the conversion run with Stop,
@@ -705,7 +913,10 @@ Small PRs, each merged before the next.
    same-key avatar replace.
 7. M — **measure what beta's disk now holds**, recorded in `docs/`. Then D2.
 
-**Tier B — only if D2 says so:**
+**Tier B — only if D2 says so:** *(Superseded 2026-12-05 as a build order. D2's
+deferral no longer holds (0.1 ruling 8), and PRs 8–14 below build the
+mode-on-the-existing-node shape the council replaced (0.3–0.4). Kept as
+history; the build order for the ruled shape is not written here yet.)*
 8. M + C — the RPC credential: manager, healthchecks, core client (6.5).
 9. C — `SourceURL` on `DirEntry`, the tiny-file pre-copy, the mode column, and the
    unmanaged drain persisting its tree prefix before the add; no caller sets the
@@ -726,7 +937,8 @@ release containing any prefix of this list is safe to deploy.
 
 ## 12. Recorded decisions and remaining owner choices
 
-- **D2 — Decided October 13: build Tier A, then measure beta. Tier B is deferred.**
+- **D2 (Tier B part superseded 2026-12-05) — Decided October 13: build Tier A,
+  then measure beta. Tier B is deferred.**
   A later decision about Tier B requires that measurement; this document does
   not approve building it. Tier A is six small fixes, closes two gaps that exist
   today, and should multiply what the disk holds about five-fold. Tier B removes the
@@ -735,7 +947,9 @@ release containing any prefix of this list is safe to deploy.
   switched on safely, it converts disk into bucket egress that must be policed, and
   it rests on experimental features of software whose maintainers stop on
   2026-09-30. If five-fold is enough for the instances vidra has, Tier B is not
-  worth its risk.
+  worth its risk. **Superseded 2026-12-05 for Tier B:** the owner's instruction
+  *"use war room loop to start/continue work on this"* authorises building
+  reference pinning (0.1 ruling 8); the Tier A part of D2 stands.
 - **D5 — Decided October 13: download MP4s and other non-HLS assets are not pinned.**
   F6 therefore pins only what the HLS handlers serve. The pin
   code's comment asks for *"a clean playlists+segments tree"*, delivery has no
@@ -750,10 +964,17 @@ release containing any prefix of this list is safe to deploy.
   `vidra-core/docs/operations.md:1404-1406`: *"**The pinset is a distribution
   surface, never a backup.** Do **not** back up the Kubo datastore for durability —
   it holds only re-derivable copies of already-public bytes"* — but that sentence
-  was written about backups, not about this.
+  was written about backups, not about this. *(Still unruled as worded. The
+  council's backup ruling in 0.3 applies to the reference node's repo and
+  identity, not to this doctrine about the existing mirror.)*
 - **D3 — Unruled, Tier B: chunk size.** Stay at 256 KiB (recommended: CIDs never change), or
   1 MiB for rows never pinned before (four times fewer origin requests, at the price
-  of a per-row chunker record and CIDs that differ by vintage).
+  of a per-row chunker record and CIDs that differ by vintage). *(Still unruled as
+  worded. On 2026-12-05 the owner answered **"1 MiB (Recommended)"** for the chunk
+  size of the reference design (0.1 ruling 3), and a 1 MiB chunker is frozen
+  (0.5); that answer does not by its own
+  text settle the per-row-record question above. The "recommended: 256 KiB" here
+  is no longer this document's recommendation for the reference design.)*
 - **D4 — Unruled: which mode does beta run?** `IPFS_MANAGED_NODE` and the live
   `admission_paused_reason` are in the untracked env file and the database, not in
   either repo. The answer decides whether F1 or F3 is the fix beta feels first.
@@ -778,10 +999,15 @@ release containing any prefix of this list is safe to deploy.
 - **What the player does mid-stream is unknown** **[unverified]**. If it decides
   once, on the master playlist, then a tree whose playlist resolves and whose
   segments fail is its worst case — and tiny files staying local makes exactly that
-  case more likely. A vidra-user question for the plan.
+  case more likely. A vidra-user question for the plan. *(Superseded 2026-12-05
+  for the reference design: the player uses one hls.js loader seam, and any
+  verification error or timeout falls back to the authoritative HLS stream — 0.4.)*
 - **How an unmanaged instance writes the rollback marker** is open (6.6).
 - **Serving speed against a real bucket is unmeasured** (gate 3). At 256 KiB a
   2 MiB segment is eight ranged GETs through the api plus one of readahead.
+  *(Superseded 2026-12-05: the chunker is 1 MiB, frozen (0.5), and Kubo's block
+  reads go to the `ipfs-reference` profile's origin (0.3). The per-segment figure at 1 MiB is
+  unmeasured.)*
 - **Experimental upstream features, unmaintained upstream.** The filestore has
   been in-tree since 2017 with sharness coverage for directory adds;
   [kubo#7161](https://github.com/ipfs/kubo/issues/7161) tracks it as an unstable
