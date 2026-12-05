@@ -246,10 +246,20 @@ class ContractTest(unittest.TestCase):
     def test_large_payload_requires_bounded_range_except_head(self):
         size = 2 * origin.BLOCK
         self.assertEqual(origin.bounds(None, size, True), (200, 0, size - 1))
-        self.assertEqual(origin.bounds(["bytes=262144-"], size, False), (206, 262144, size - 1))
-        for headers in (None, ["bytes=0-"], ["bytes=0-262144"]):
+        self.assertEqual(origin.bounds(["bytes=1048576-"], size, False), (206, 1048576, size - 1))
+        for headers in (None, ["bytes=0-"], ["bytes=0-1048576"]):
             with self.subTest(headers=headers), self.assertRaises(origin.Refusal):
                 origin.bounds(headers, size, False)
+
+    def test_serves_one_whole_frozen_1_mib_chunk_and_no_more(self):
+        # Kubo reads a urlstore leaf with one ranged GET of the chunker size.
+        # The chunker is frozen at 1 MiB (spec 0.5); a smaller cap would 416
+        # every full leaf read and the node could never serve the video.
+        size = 3 * 1024 * 1024
+        self.assertEqual(origin.bounds(["bytes=0-1048575"], size, False), (206, 0, 1048575))
+        with self.assertRaises(origin.Refusal) as refused:
+            origin.bounds(["bytes=0-1048576"], size, False)
+        self.assertEqual(refused.exception.status, 416)
 
     def test_rejects_public_wildcard_and_untrusted_approval_directory(self):
         for bind in ("0.0.0.0", "8.8.8.8", "169.254.2.3", "::"):

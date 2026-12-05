@@ -111,6 +111,40 @@ func TestPublicationRecoversUncertainPin(t *testing.T) {
 	}
 }
 
+func TestPublishRefusesRootAddedAtAnotherChunkSize(t *testing.T) {
+	p, n, filename, m := stateFixture(t)
+	ctx := context.Background()
+	if err := p.commitPin(ctx, filename, m, testRoot); err != nil {
+		t.Fatal(err)
+	}
+	// A receipt written now records the frozen chunker.
+	if err := p.withJournal(ctx, func(j *journal) error {
+		if r := j.Items[m.Video]; r.ChunkSize != blockSize {
+			t.Errorf("receipt chunk size = %d, want %d", r.ChunkSize, blockSize)
+		}
+		// Rewrite it as a receipt from before the field existed.
+		r := j.Items[m.Video]
+		r.ChunkSize = 0
+		j.Items[m.Video] = r
+		return j.save()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Returning the journalled 256 KiB root with exit 0 would read as a
+	// successful re-publish at 1 MiB.
+	root, err := p.publish(ctx, filename)
+	if err == nil || root != "" || !strings.Contains(err.Error(), "262144") {
+		t.Fatalf("old-chunker root accepted: root=%q err=%v", root, err)
+	}
+	// Withdrawal of an old receipt still works.
+	if err := os.Remove(filename); err != nil {
+		t.Fatal(err)
+	}
+	if root, err := p.reconcile(ctx, filename); err != nil || root != "" || n.pinned {
+		t.Fatalf("withdrawal of old receipt: %q, %v, node=%+v", root, err, n)
+	}
+}
+
 func TestApprovalRemovedWhilePinning(t *testing.T) {
 	p, n, filename, m := stateFixture(t)
 	n.withdrawDuringAdd = true
