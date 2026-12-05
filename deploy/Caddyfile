@@ -64,6 +64,29 @@ example.com {
 	# deploy.sh refuses to deploy while the two disagree.
 
 	# ---------------------------------------------------------------------
+	# 0. Same-origin IPFS gateway, CLOSED unless the operator opens it.
+	#
+	# docker-compose.prod.yml mounts deploy/Caddyfile.ipfs-gateway.off here
+	# (`handle /ipfs/*` -> 404); the .on form proxies verifiable raw/CAR reads
+	# to the reference Kubo node. The import is a GLOB on purpose: a glob that
+	# matches nothing is a warning, a missing literal path fails to adapt, and
+	# CI validates this file with nothing else mounted. The 404 below the import
+	# is what a missing mount falls back to: `handle` blocks with the same
+	# matcher keep the order written, so the snippet's wins when it exists.
+	import /etc/caddy/ipfs-reference*.caddy
+	handle /ipfs/* {
+		respond 404
+	}
+	# Never served, whatever the snippet says: /ipns names are mutable (nothing
+	# to verify against), and /routing/v1 would turn the node into a public
+	# delegated router. Kubo's RPC (/api/v0) cannot be reached either: /api/*
+	# belongs to vidra-core (section 3), and only /ipfs/* is ever sent to Kubo.
+	@ipfs_never path /ipns/* /routing/v1/*
+	handle @ipfs_never {
+		respond 404
+	}
+
+	# ---------------------------------------------------------------------
 	# 1. Hard 404 for the Prometheus scrape.
 	#
 	# internal/httpapi/server.go:806 mounts /metrics at the ROOT with NO auth
