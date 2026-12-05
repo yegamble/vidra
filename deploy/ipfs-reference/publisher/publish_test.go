@@ -84,6 +84,12 @@ func TestPublishOnlyApprovedReferences(t *testing.T) {
 					if r.URL.Query().Get("nocopy") != "true" || r.URL.Query().Get("pin") != "false" {
 						t.Error("copy or implicit pin requested")
 					}
+					// Spec 0.5 freezes the chunker at 1 MiB. Kubo records
+					// the chunk size in every block reference, so a root
+					// added at any other size never matches a rebuild.
+					if got := r.URL.Query().Get("chunker"); got != "size-1048576" {
+						t.Errorf("chunker = %q, want the frozen size-1048576", got)
+					}
 					_, params, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 					reader := multipart.NewReader(r.Body, params["boundary"])
 					var names []string

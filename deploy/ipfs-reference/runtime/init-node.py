@@ -30,7 +30,10 @@ def main():
     values.setdefault("AutoConf", {})["Enabled"] = False
     values.setdefault("AutoTLS", {})["Enabled"] = False
     values.setdefault("Discovery", {}).setdefault("MDNS", {})["Enabled"] = False
-    values.setdefault("Gateway", {}).update({"NoFetch": True, "NoDNSLink": True})
+    # Spec 0.4: serve only local blocks, and only as raw or CAR, never a
+    # deserialized (rendered) UnixFS response on the site's own origin.
+    values.setdefault("Gateway", {}).update(
+        {"NoFetch": True, "NoDNSLink": True, "DeserializedResponses": False})
     values.setdefault("Provide", {})["Strategy"] = "pinned"
     values.setdefault("Experimental", {}).update({"UrlstoreEnabled": True, "FilestoreEnabled": False})
     values.setdefault("API", {})["Authorizations"] = {"reference-operator": {

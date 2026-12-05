@@ -6,6 +6,11 @@ block hashes and offsets on disk. It reads media bytes from the exact S3 version
 when a peer requests them. Both the initial add and subsequent playback read from S3.
 A reference pin depends on the origin, its read credential and those object versions.
 
+The add uses the frozen 1 MiB chunker (`chunker=size-1048576`, spec 0.5).
+Roots published before that change were added at Kubo's 256 KiB default and
+can never match a 1 MiB build: re-publish each one on an empty node and compare
+the new root before relying on it.
+
 ## Publish one video
 
 1. Obtain approval to distribute the specific video on the intended network.
