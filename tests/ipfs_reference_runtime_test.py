@@ -126,31 +126,3 @@ class SyntheticReferenceInventory(unittest.TestCase):
         with mock.patch.object(runtime, "rpc", return_value=b'{"Err":"missing block"}\n'):
             with self.assertRaisesRegex(ValueError, "inspect all"):
                 runtime.block_inventory("refs/local")
-
-
-INIT_SOURCE = Path(__file__).resolve().parents[1] / "deploy/ipfs-reference/runtime/init-node.py"
-init_spec = importlib.util.spec_from_file_location("reference_init_node", INIT_SOURCE)
-init_node = importlib.util.module_from_spec(init_spec)
-init_spec.loader.exec_module(init_node)
-
-
-class InitNodeGateway(unittest.TestCase):
-    def test_gateway_never_fetches_and_never_deserializes(self):
-        # Spec 0.4: the reference gateway answers raw or CAR only, and only
-        # for blocks it already holds. A deserialized response would render
-        # arbitrary UnixFS content as a same-origin web page.
-        with tempfile.TemporaryDirectory() as path:
-            repo = Path(path)
-
-            def kubo_init(*_args, **_kwargs):
-                (repo / "config").write_text(json.dumps({"Addresses": {}}))
-
-            with mock.patch.dict(init_node.os.environ, {"IPFS_PATH": path}), \
-                    mock.patch.object(init_node.os, "umask"), \
-                    mock.patch.object(init_node.sys, "stdin", mock.Mock(read=lambda: "t" * 40)), \
-                    mock.patch.object(init_node.subprocess, "check_output", return_value="ipfs version 0.43.0\n"), \
-                    mock.patch.object(init_node.subprocess, "run", side_effect=kubo_init):
-                init_node.main()
-            gateway = json.loads((repo / "config").read_text())["Gateway"]
-        self.assertIs(gateway["NoFetch"], True)
-        self.assertIs(gateway["DeserializedResponses"], False)

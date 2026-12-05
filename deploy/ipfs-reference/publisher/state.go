@@ -25,6 +25,18 @@ type receipt struct {
 	State    string `json:"state"`
 	// Existing manual pins and pins shared by separate video approvals survive a withdrawal.
 	Owned bool `json:"owned"`
+	// The chunker the root was added with. Receipts written before this
+	// field existed carry none and were added at Kubo's 256 KiB default.
+	ChunkSize int64 `json:"chunk_size,omitempty"`
+}
+
+const legacyChunkSize = 256 << 10
+
+func (r receipt) chunkSize() int64 {
+	if r.ChunkSize == 0 {
+		return legacyChunkSize
+	}
+	return r.ChunkSize
 }
 
 type journal struct {
@@ -108,7 +120,7 @@ func readJournal(name string, j *journal) error {
 		}
 		for video, r := range j.Items {
 			if !uuidPattern.MatchString(video) || !directoryCID(r.Root) || !hashPattern.MatchString(r.Approval) ||
-				(r.State != "pending" && r.State != "pinned" && r.State != "withdrawing") {
+				(r.State != "pending" && r.State != "pinned" && r.State != "withdrawing") || r.ChunkSize < 0 {
 				return errors.New("invalid publication receipt")
 			}
 		}
@@ -333,6 +345,14 @@ func (p publisher) reconcile(ctx context.Context, filename string) (string, erro
 			}
 			return err
 		}
+		// Kubo records the chunk size in every block reference, so a root
+		// added at another size never equals a frozen-chunker rebuild.
+		// Returning it would make a re-run look like a successful re-publish.
+		if size := r.chunkSize(); size != blockSize {
+			return fmt.Errorf("journalled root %s was added at %d-byte chunks, not the frozen %d; "+
+				"it can never match a rebuild: publish this approval on a new empty node and compare the roots",
+				r.Root, size, blockSize)
+		}
 		pinned, err := p.recursivePin(ctx, r.Root)
 		if err != nil {
 			return err
@@ -391,6 +411,7 @@ func (p publisher) commitPin(ctx context.Context, filename string, m manifest, r
 			}
 		}
 		r.State = "pending"
+		r.ChunkSize = blockSize
 		j.Items[m.Video] = r
 		if err := j.save(); err != nil {
 			return err

@@ -9,7 +9,9 @@ A reference pin depends on the origin, its read credential and those object vers
 The add uses the frozen 1 MiB chunker (`chunker=size-1048576`, spec 0.5).
 Roots published before that change were added at Kubo's 256 KiB default and
 can never match a 1 MiB build: re-publish each one on an empty node and compare
-the new root before relying on it.
+the new root before relying on it. Each journal receipt records its chunk size;
+a receipt without one is treated as 256 KiB, and `publish` on that approval
+fails instead of returning the old root. Withdrawal still works on it.
 
 ## Publish one video
 

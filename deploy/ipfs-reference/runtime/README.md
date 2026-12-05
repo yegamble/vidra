@@ -27,10 +27,12 @@ runuser -u vidra-ref-node -- env IPFS_PATH=/var/lib/vidra-ipfs-reference/node \
 | Component | Address | Access |
 | --- | --- | --- |
 | Kubo RPC | `127.0.0.1:5181` | Bearer token restricted to publish, pin, withdrawal, inventory and verification |
-| Kubo gateway | `127.0.0.1:8185` | Local reads with `Gateway.NoFetch=true` and `Gateway.DeserializedResponses=false` (raw or CAR only) |
+| Kubo gateway | `127.0.0.1:8185` | Local reads with `Gateway.NoFetch=true` |
 | Reference origin | `127.0.0.1:8785` | Only approved objects, at their recorded version, at most one 1 MiB chunk per range, within the range budget |
 
-Roots published by a node initialized before the frozen 1 MiB chunker and `DeserializedResponses=false` were added at 256 KiB: initialize a new empty repository, re-publish each root there and compare it before relying on it.
+Do not set `Gateway.DeserializedResponses=false` on this node. Its loopback gateway is never exposed, and two consumers read plain UnixFS paths from it: the playback bridge (`publisher/playback.go`) and the status sample check (`publisher/status.go`). With the flag off, Kubo answers both with 406. The raw/CAR-only gateway in the spec (section 0.4) belongs to the Compose-profile node that Caddy exposes, not to this one.
+
+Roots published by a node initialized before the frozen 1 MiB chunker were added at 256 KiB: initialize a new empty repository, re-publish each root there and compare it before relying on it.
 
 The node starts with URLStore enabled, local filestore disabled, no swarm listeners, and a systemd loopback-only network policy. Keep all three management and read endpoints on loopback during any later publication.
 
