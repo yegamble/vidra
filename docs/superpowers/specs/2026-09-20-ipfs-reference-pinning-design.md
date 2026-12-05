@@ -96,7 +96,7 @@ survive if the site is down.
   reference Kubo + a level-triggered enroller. *(All seats converged.)*
 - **Ledger:** a core Postgres table `ipfs_reference_pins`, written only by the
   enroller, which diffs the eligibility view against the ledger; no worker hooks.
-  *(Dissent: infrastructure, devil's advocate — a host journal instead.)*
+  *(Dissent: infrastructure, devil's advocate — host journal.)*
 - **The API and the worker never hold an add-capable Kubo token.** *(Converged.)*
 - **Origin:** a pooled DB connection, no byte cache; a positive approval cache of
   at most 10 s is allowed. *(Dissent: architect, infrastructure, security on
@@ -105,7 +105,7 @@ survive if the site is down.
   surfaced as `degraded`. *(Dissent: core, infrastructure.)*
 - A **view-vs-anonymous-gate parity test** in the required integration lane, a
   **withdrawal sweep**, and **creator disclosure**. *(Dissent: architect.)*
-- **Back up the Kubo repo and its identity;** the restore path is covered.
+- **Back up the Kubo repo and its identity;** the restore path must be covered.
 - A **Kubo pin-equality check in CI now.** *(Dissent: devil's advocate.)*
 
 ### 0.4 Council rulings, round 2 (design A)
@@ -115,7 +115,7 @@ survive if the site is down.
   Caddy, the api or the worker. `Gateway.NoFetch=true`,
   `DeserializedResponses=false`. GET/HEAD only; raw or CAR responses only;
   `/ipns`, `/api` and `/routing/v1` denied; Caddy overwrites `Cache-Control` to
-  `private, no-store`; `nosniff`. *(Security proposed its own hostname; ruled
+  `private, no-store`; `nosniff`. *(Security proposed a separate hostname; ruled
   same-origin: no new hostname, certificate or CORS.)*
 - **Contract:** a new core session field `ipfs_verified {root_cid, path,
   gateway_path}`, sourced from the ledger; `ipfs_hls_url` keeps its current
@@ -205,6 +205,7 @@ Whether to adapt or retire that tooling is not ruled here.
 | §6.8 chunk size, §12 D3 recommendation | "The chunk size stays 256 KiB" | 1 MiB, frozen (0.1 ruling 3, 0.5); D3 as worded stays unruled |
 | §6.8 "No change to delivery" | Delivery unchanged | Viewers may play from the same-origin `/ipfs/*` gateway through the hls.js loader (0.1 rulings 1, 5, 7; 0.4) |
 | §8 last bullet | "the pinset is never backed up" | The reference Kubo repo and identity are backed up (0.3) |
+| §13 "What the player does mid-stream", "Serving speed … At 256 KiB" | Player behaviour unknown; eight ranged GETs per 2 MiB segment through the api | hls.js loader seam with fallback to authoritative HLS (0.4); 1 MiB chunker, frozen (0.5); Kubo's block reads go to the profile's origin (0.3) |
 | §11 PRs 8–15 | The Tier B build order, "only if D2 says so" | Superseded as a build order; the ruled shape is 0.3–0.5 |
 
 ## 1. What this is, and what it recommends
@@ -808,7 +809,7 @@ normal delivery.
   datastore is an inventory of public object keys plus that secret — one more reason
   the pinset is never backed up. *(For the reference node, superseded
   2026-12-05: the council ruled that its Kubo repo and identity are backed up and
-  the restore path covered — 0.3. This bullet's description of what a datastore
+  that the restore path must be covered — 0.3. This bullet's description of what a datastore
   holds was written for the earlier route design; what the reference node's
   backup holds follows from the frozen origin URL form (0.5) and is not yet
   written down.)*
@@ -936,7 +937,8 @@ release containing any prefix of this list is safe to deploy.
 
 ## 12. Recorded decisions and remaining owner choices
 
-- **D2 — Decided October 13: build Tier A, then measure beta. Tier B is deferred.**
+- **D2 (Tier B part superseded 2026-12-05) — Decided October 13: build Tier A,
+  then measure beta. Tier B is deferred.**
   A later decision about Tier B requires that measurement; this document does
   not approve building it. Tier A is six small fixes, closes two gaps that exist
   today, and should multiply what the disk holds about five-fold. Tier B removes the
@@ -962,16 +964,15 @@ release containing any prefix of this list is safe to deploy.
   `vidra-core/docs/operations.md:1404-1406`: *"**The pinset is a distribution
   surface, never a backup.** Do **not** back up the Kubo datastore for durability —
   it holds only re-derivable copies of already-public bytes"* — but that sentence
-  was written about backups, not about this. *(Still unruled as worded. Section
-  0.2 states that the ruled design depends on the instance's own node and bucket;
-  the council's backup ruling in 0.3 applies to the reference node's repo and
+  was written about backups, not about this. *(Still unruled as worded. The
+  council's backup ruling in 0.3 applies to the reference node's repo and
   identity, not to this doctrine about the existing mirror.)*
 - **D3 — Unruled, Tier B: chunk size.** Stay at 256 KiB (recommended: CIDs never change), or
   1 MiB for rows never pinned before (four times fewer origin requests, at the price
   of a per-row chunker record and CIDs that differ by vintage). *(Still unruled as
   worded. On 2026-12-05 the owner answered **"1 MiB (Recommended)"** for the chunk
-  size of the reference design, and the council froze a 1 MiB chunker before the
-  first catalogue enrolment (0.1 ruling 3, 0.5); that answer does not by its own
+  size of the reference design (0.1 ruling 3), and a 1 MiB chunker is frozen
+  (0.5); that answer does not by its own
   text settle the per-row-record question above. The "recommended: 256 KiB" here
   is no longer this document's recommendation for the reference design.)*
 - **D4 — Unruled: which mode does beta run?** `IPFS_MANAGED_NODE` and the live
@@ -998,10 +999,15 @@ release containing any prefix of this list is safe to deploy.
 - **What the player does mid-stream is unknown** **[unverified]**. If it decides
   once, on the master playlist, then a tree whose playlist resolves and whose
   segments fail is its worst case — and tiny files staying local makes exactly that
-  case more likely. A vidra-user question for the plan.
+  case more likely. A vidra-user question for the plan. *(Superseded 2026-12-05
+  for the reference design: the player uses one hls.js loader seam, and any
+  verification error or timeout falls back to the authoritative HLS stream — 0.4.)*
 - **How an unmanaged instance writes the rollback marker** is open (6.6).
 - **Serving speed against a real bucket is unmeasured** (gate 3). At 256 KiB a
   2 MiB segment is eight ranged GETs through the api plus one of readahead.
+  *(Superseded 2026-12-05: the chunker is 1 MiB, frozen (0.5), and Kubo's block
+  reads go to the `ipfs-reference` profile's origin (0.3). The per-segment figure at 1 MiB is
+  unmeasured.)*
 - **Experimental upstream features, unmaintained upstream.** The filestore has
   been in-tree since 2017 with sharness coverage for directory adds;
   [kubo#7161](https://github.com/ipfs/kubo/issues/7161) tracks it as an unstable
