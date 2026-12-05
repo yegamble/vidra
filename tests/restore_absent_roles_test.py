@@ -71,6 +71,7 @@ elif a[0]=='exec' and 'psql' in a:
   role=line.rstrip(';').split(' TO ')[-1]
   if line.startswith('GRANT') and role in missing: sys.stderr.write('psql:<stdin>:%d: ERROR:  role "%s" does not exist\\n' % (n,role))
  if E.get('PSQL_ERROR'): sys.stderr.write('psql:<stdin>:9: ERROR:  '+E['PSQL_ERROR']+'\\n')
+ if E.get('PSQL_RAW'): sys.stderr.write(E['PSQL_RAW']+'\\n')
  sys.exit(int(E.get('PSQL_EXIT','0')))
 elif a[0] in ('cp','exec'): sys.stdin.read() if 'sh' in a else None
 elif a[0]=='compose' and ('stop' in a or 'up' in a or a[-1] in ('migrate','search-migrate') or 'verify-blobs' in a): pass
@@ -121,13 +122,20 @@ else: raise SystemExit('unexpected docker invocation: '+repr(a))
         [grants] = self.calls_matching('GRANTS')
         call = json.loads(self.calls.read_text().splitlines()[grants])
         self.assertIn('ON_ERROR_STOP=0', call)
+        # The tolerated line is matched in English, so the server must speak it.
+        self.assertIn('PGOPTIONS=-c lc_messages=C', call)
+        # Only `-f -` makes psql prefix messages with psql:<stdin>:LINE:.
+        self.assertEqual(call[-2:], ['-f', '-'])
         self.assertNotIn('--single-transaction', call)
         self.assertNotIn('-1', call)
 
     def test_every_other_privilege_error_stops_before_migrations_and_apps(self):
         for env in ({'PSQL_ERROR': 'relation "public.videos" does not exist'},
                     {'PSQL_ERROR': 'permission denied for schema public', 'MISSING_ROLES': ROLE},
-                    {'PSQL_EXIT': '2'}):
+                    {'PSQL_EXIT': '2'},
+                    # lc_messages=de_DE: no English "ERROR:" for a grep to find.
+                    {'PSQL_RAW': 'psql:<stdin>:9: FEHLER:  Relation \u00bbpublic.videos\u00ab existiert nicht'},
+                    {'PSQL_RAW': 'psql:<stdin>:9: WARNING:  no privileges were granted for "videos"'}):
             with self.subTest(env=env):
                 self.calls.unlink(missing_ok=True)
                 run = self.restore(**env)

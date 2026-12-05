@@ -493,6 +493,18 @@ docker exec -i "$PG_CID" createdb -U "$PGUSER" -O "$PGUSER" "$PGDB"
 # Exactly one error class is tolerated — `role "X" does not exist` — and it is
 # named in a WARNING. Any other error, or psql failing outright, stops here
 # with api, search and frontend still stopped.
+#
+# With ON_ERROR_STOP=0 psql exits 0 whatever failed, so its stderr is the ONLY
+# detector, and it is read allow-list style: every non-empty line must be the
+# tolerated message, or the restore stops. Never "grep for ERROR:" — on a
+# server whose lc_messages is not English that word is translated, every
+# failed GRANT would go unseen, and the restore would report success without
+# its privileges. PGOPTIONS forces untranslated server messages so the one
+# tolerated line can match at all; if it cannot be set (POSTGRES_USER is not a
+# superuser) psql cannot connect, exits non-zero, and that stops here too.
+# `-f -`, not plain stdin: only then does psql prefix each message with
+# `psql:<stdin>:LINE:` (measured — piped stdin gets no prefix), which is what
+# the allow-list anchors on.
 log "restoring with ${JOBS} parallel jobs (privileges in a second pass)"
 docker exec -i "$PG_CID" pg_restore -U "$PGUSER" -d "$PGDB" -j "$JOBS" --no-acl "$CONTAINER_TMP"
 
@@ -505,15 +517,21 @@ if [ -n "$acl_toc" ]; then
   printf '%s\n' "$acl_toc" | docker exec -i "$PG_CID" sh -c 'cat > "$1"' sh "$CONTAINER_ACL"
   acl_rc=0
   acl_err="$( { docker exec -i "$PG_CID" pg_restore -L "$CONTAINER_ACL" -f - "$CONTAINER_TMP" \
-    | docker exec -i "$PG_CID" psql -X -q -v ON_ERROR_STOP=0 -U "$PGUSER" -d "$PGDB" >/dev/null; } 2>&1 )" || acl_rc=$?
-  acl_other="$(printf '%s\n' "$acl_err" | grep 'ERROR:' | grep -vE 'ERROR:  role "[^"]+" does not exist$' || true)"
+    | docker exec -i -e PGOPTIONS='-c lc_messages=C' "$PG_CID" \
+        psql -X -q -v ON_ERROR_STOP=0 -U "$PGUSER" -d "$PGDB" -f - >/dev/null; } 2>&1 )" || acl_rc=$?
+  acl_other="$(printf '%s\n' "$acl_err" | grep -v '^[[:space:]]*$' \
+    | grep -vE '^psql:<stdin>:[0-9]+: ERROR:  role "[^"]+" does not exist$' || true)"
   if [ "$acl_rc" -ne 0 ] || [ -n "$acl_other" ]; then
     printf '%s\n' "$acl_err" >&2
     die "restoring the archive's privileges failed (exit ${acl_rc}; errors above). The schema and data ARE restored; some GRANTs may be missing. Migrations have not run and api, search and frontend are stopped — fix the cause, then re-run this restore."
   fi
-  acl_missing="$(printf '%s\n' "$acl_err" | sed -n 's/.*ERROR:  role "\([^"]*\)" does not exist$/\1/p' | sort -u | tr '\n' ' ')"
+  # "Missing as grantee OR grantor": a grant made BY a role arrives wrapped in
+  # SET SESSION AUTHORIZATION <grantor>; if that role is missing the SET fails
+  # with this same message and the GRANT then runs as ${PGUSER}, i.e. it IS
+  # applied, with a different grantor. So the warning does not claim "skipped".
+  acl_missing="$(printf '%s\n' "$acl_err" | sed -n 's/^psql:<stdin>:[0-9]*: ERROR:  role "\([^"]*\)" does not exist$/\1/p' | sort -u | tr '\n' ' ')"
   if [ -n "$acl_missing" ]; then
-    printf '[restore] WARNING: the dump grants privileges to roles that do not exist on this cluster: %s— those GRANTs were skipped; every other grant was restored. Roles are cluster-wide and pg_dump does not carry them. Continuing. For vidra_native_reference_reader, re-run init-reader.py once the stack is up (deploy/ipfs-reference/runtime/native/README.md); recreate any other role and re-grant it by hand.\n' "$acl_missing" >&2
+    printf '[restore] WARNING: the dump names roles (as grantee or grantor) that do not exist on this cluster: %s— grants TO them were not restored, and grants made BY them were applied with the restoring user as grantor; every other grant was restored as dumped. Roles are cluster-wide and pg_dump does not carry them. Continuing. For vidra_native_reference_reader, re-run init-reader.py once the stack is up (deploy/ipfs-reference/runtime/native/README.md); recreate any other role and re-grant it by hand.\n' "$acl_missing" >&2
   fi
 fi
 
