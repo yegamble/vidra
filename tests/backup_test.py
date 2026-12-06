@@ -31,12 +31,36 @@ args=sys.argv[1:]
 if args[0]=='compose' and args[-3:]==['ps','-q','postgres']:
  print('test-postgres')
 elif 'pg_dump' in args:
+ if os.environ.get('DUMP_HANG'):
+  pathlib.Path(os.environ['DUMP_HANG']).write_text('dumping'); import time; time.sleep(30)
  sys.stdout.buffer.write(b'synthetic archive')
  sys.exit(int(os.environ.get('DUMP_EXIT','0')))
 elif 'pg_restore' in args:
  sys.stdin.buffer.read()
  root=pathlib.Path(os.environ['BACKUP_DIR'])
  pathlib.Path(os.environ['PROBE']).write_text(json.dumps({p.name:p.stat().st_mode & 0o777 for p in root.iterdir()}))
+elif args[0] in ('pause','unpause','inspect','run') or args[-3:]==['ps','-q','ipfs-reference-kubo']:
+ with open(os.environ['KUBO_LOG'],'a') as out: out.write(json.dumps(args)+'\\n')
+ # The node's pause state persists across calls, like the real daemon's:
+ # pausing a paused container fails, and so does unpausing a running one.
+ state=pathlib.Path(os.environ['KUBO_STUB_STATE'])
+ paused=state.exists() and state.read_text()=='paused'
+ if args[0]=='inspect': print('sha256:kubo-image', 'true' if paused else 'false')
+ elif args[0]=='ps' or args[0]=='compose': print(os.environ.get('KUBO_CID','test-kubo'))
+ elif args[0]=='pause':
+  if paused: sys.exit('Error response from daemon: container is already paused')
+  state.write_text('paused')
+ elif args[0]=='unpause':
+  if not paused: sys.exit('Error response from daemon: container is not paused')
+  state.write_text('running')
+ elif args[0]=='run':
+  if os.environ.get('KUBO_TAR_HANG'):
+   pathlib.Path(os.environ['KUBO_TAR_HANG']).write_text('paused'); import time; time.sleep(30)
+  if os.environ.get('KUBO_TAR_EXIT'): sys.exit(int(os.environ['KUBO_TAR_EXIT']))
+  import io,tarfile
+  with tarfile.open(fileobj=sys.stdout.buffer, mode='w|') as t:
+   for name,data in (('ipfs/config',b'{"Identity":{"PrivKey":"synthetic"}}'),('ipfs/datastore/000001.log',b'x')):
+    i=tarfile.TarInfo(name); i.size=len(data); t.addfile(i, io.BytesIO(data))
 else:
  raise SystemExit('unexpected docker invocation')
 ''')
@@ -46,7 +70,8 @@ else:
                     'BACKUP_DIR': str(self.backups), 'PROBE': str(self.root / 'probe.json'),
                     'ENV_FILE': 'env/production.env', 'HEALTHCHECKS_URL': '',
                     'BACKUP_RCLONE_REMOTE': '', 'BACKUP_S3_URI': '',
-                    'CRYPT_REMOTES': '',
+                    'CRYPT_REMOTES': '', 'KUBO_LOG': str(self.root / 'kubo.jsonl'),
+                    'KUBO_STUB_STATE': str(self.root / 'kubo.state'),
                     # Never let a developer's real /etc/vidra/backup.env leak in.
                     'BACKUP_HOST_ENV_FILE': str(self.root / 'absent-host.env'),
                     'VIDRA_EXTERNAL_POSTGRES': 'false', 'VIDRA_EXTERNAL_REDIS': 'false'}
@@ -508,6 +533,158 @@ open(sys.argv[sys.argv.index('-o') + 1], 'wb').write(b'AGE-CIPHERTEXT')
         self.assertRegex(marker.read_text(), r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ \S+\.dump\.gz\n$')
         self.assertEqual(stat.S_IMODE(marker.stat().st_mode) & 0o077, 0)
         self.assertEqual(list(self.backups.glob('last_success.*')), [])
+
+    # --- the reference IPFS node's repo (IPFS_REFERENCE_ENABLED) ---------------
+
+    def enable_reference_node(self):
+        token = self.root / 'rpc.token'
+        token.write_text('t' * 40)
+        with (self.root / 'env/production.env').open('a') as out:
+            out.write(f'IPFS_REFERENCE_ENABLED=true\nIPFS_REFERENCE_RPC_TOKEN_FILE={token}\n'
+                      'PUBLIC_BASE_URL=https://example.com\n')
+
+    def kubo_calls(self):
+        path = self.root / 'kubo.jsonl'
+        return [json.loads(l)[0] if json.loads(l)[0] != 'compose' else 'ps'
+                for l in path.read_text().splitlines()] if path.exists() else []
+
+    def node_archives(self):
+        return list(self.backups.glob('vidra-ipfs-reference-*'))
+
+    def test_reference_node_is_not_touched_with_the_flag_off(self):
+        run = self.run_backup()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(self.kubo_calls(), [])
+        self.assertEqual(self.node_archives(), [])
+
+    def test_flag_on_archives_the_repo_while_paused_and_unpauses(self):
+        self.enable_reference_node()
+        run = self.run_backup()
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(self.kubo_calls(), ['ps', 'inspect', 'pause', 'run', 'unpause'])
+        [archive] = self.node_archives()
+        self.assertRegex(archive.name, r'^vidra-ipfs-reference-\d{8}T\d{6}Z\.tar\.gz$')
+        self.assertEqual(stat.S_IMODE(archive.stat().st_mode) & 0o077, 0)
+        import tarfile
+        with tarfile.open(archive) as t:
+            self.assertIn('ipfs/config', t.getnames())
+        self.assertTrue((self.backups / 'last_success').exists())
+
+    def test_a_failed_archive_still_unpauses_keeps_the_dump_and_fails_the_run(self):
+        self.enable_reference_node()
+        run = self.run_backup(KUBO_TAR_EXIT='1')
+        self.assertNotEqual(run.returncode, 0, run.stdout)
+        self.assertEqual(self.kubo_calls()[-1], 'unpause')
+        self.assertIn('ipfs-reference', run.stderr)
+        self.assertEqual(self.node_archives(), [])
+        self.assertTrue(list(self.backups.glob('vidra-2*.dump.gz')))
+        self.assertFalse((self.backups / 'last_success').exists())
+
+    def test_a_node_that_is_not_running_fails_the_run_after_the_dump(self):
+        self.enable_reference_node()
+        run = self.run_backup(KUBO_CID='')
+        self.assertNotEqual(run.returncode, 0, run.stdout)
+        self.assertNotIn('pause', self.kubo_calls())
+        self.assertTrue(list(self.backups.glob('vidra-2*.dump.gz')))
+        self.assertFalse((self.backups / 'last_success').exists())
+
+    def test_a_signal_while_paused_still_unpauses(self):
+        import signal, time
+        self.enable_reference_node()
+        marker = self.root / 'paused'
+        proc = subprocess.Popen(['bash', 'deploy/backup.sh'], cwd=self.root, start_new_session=True,
+                                env={**self.env, 'KUBO_TAR_HANG': str(marker)},
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        deadline = time.time() + 20
+        while not marker.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(marker.exists(), 'the archive step never started')
+        os.killpg(proc.pid, signal.SIGTERM)
+        _, err = proc.communicate(timeout=20)
+        # 143, not a stale 0: the EXIT trap must see the signal as a failure.
+        self.assertEqual(proc.returncode, 143, err)
+        self.assertEqual(self.kubo_calls()[-1], 'unpause', err)
+        self.assertEqual((self.root / 'kubo.state').read_text(), 'running')
+        self.assertEqual(self.node_archives(), [])
+
+    def test_a_signal_with_the_flag_off_still_reports_failure(self):
+        """Without the signal traps bash runs the EXIT trap with a stale status
+        of 0, so a killed run pinged nothing and exited as if it succeeded."""
+        import signal, time
+        marker = self.root / 'dumping'
+        proc = subprocess.Popen(['bash', 'deploy/backup.sh'], cwd=self.root, start_new_session=True,
+                                env={**self.env, 'DUMP_HANG': str(marker)},
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        deadline = time.time() + 20
+        while not marker.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(marker.exists(), 'the dump never started')
+        os.killpg(proc.pid, signal.SIGTERM)
+        _, err = proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 143, err)
+        self.assertEqual(self.kubo_calls(), [])
+        self.assertFalse((self.backups / 'last_success').exists())
+
+    def test_a_node_left_paused_by_an_earlier_run_is_unpaused_first(self):
+        """A run killed by SIGKILL while the node was paused leaves it paused;
+        `docker pause` on it then fails, so without this every later run failed
+        the same way and /ipfs/* stayed frozen."""
+        self.enable_reference_node()
+        (self.root / 'kubo.state').write_text('paused')
+        run = self.run_backup()
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(self.kubo_calls(), ['ps', 'inspect', 'unpause', 'pause', 'run', 'unpause'])
+        self.assertIn('left paused by an earlier run', run.stdout)
+        self.assertEqual((self.root / 'kubo.state').read_text(), 'running')
+        self.assertEqual(len(self.node_archives()), 1)
+        self.assertTrue((self.backups / 'last_success').exists())
+
+    def test_an_archive_that_outlives_its_timeout_unpauses_and_fails_the_run(self):
+        self.enable_reference_node()
+        marker = self.root / 'paused'
+        run = self.run_backup(KUBO_TAR_HANG=str(marker), BACKUP_IPFS_REFERENCE_TIMEOUT='1')
+        self.assertTrue(marker.exists(), 'the archive step never started')
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn('timed out after 1s', run.stderr)
+        self.assertEqual(self.kubo_calls()[-1], 'unpause')
+        self.assertEqual((self.root / 'kubo.state').read_text(), 'running')
+        self.assertEqual(self.node_archives(), [])
+        self.assertEqual(list(self.backups.glob('*.part')), [])
+        self.assertTrue(list(self.backups.glob('vidra-2*.dump.gz')))
+        self.assertFalse((self.backups / 'last_success').exists())
+
+    def test_a_malformed_timeout_fails_the_run_without_pausing(self):
+        self.enable_reference_node()
+        run = self.run_backup(BACKUP_IPFS_REFERENCE_TIMEOUT='10m')
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn('BACKUP_IPFS_REFERENCE_TIMEOUT', run.stderr)
+        self.assertNotIn('pause', self.kubo_calls())
+        self.assertTrue(list(self.backups.glob('vidra-2*.dump.gz')))
+
+    def test_the_node_archive_goes_off_site_encrypted(self):
+        self.enable_reference_node()
+        self.configure_offsite('BACKUP_RCLONE_REMOTE=offsite:\nBACKUP_AGE_RECIPIENTS=age1aaa\n')
+        self.install_age()
+        run = self.run_backup()
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        uploads = [Path(c[1]).name for c in self.offsite_calls('rclone')]
+        self.assertEqual(len(uploads), 3, run.stdout)
+        self.assertTrue(all(name.endswith('.age') for name in uploads), uploads)
+        self.assertTrue(any(name.startswith('vidra-ipfs-reference-') for name in uploads), uploads)
+
+    def test_the_node_archive_never_goes_off_site_in_plaintext(self):
+        """BACKUP_OFFSITE_PLAINTEXT accepts plaintext for the config archive; it
+        does not extend to the node's private identity key."""
+        self.enable_reference_node()
+        self.configure_offsite('BACKUP_RCLONE_REMOTE=offsite:\nBACKUP_OFFSITE_PLAINTEXT=true\n')
+        run = self.run_backup()
+        self.assertNotEqual(run.returncode, 0, run.stdout)
+        uploads = [Path(c[1]).name for c in self.offsite_calls('rclone')]
+        self.assertEqual(len(uploads), 2, uploads)
+        self.assertFalse(any('ipfs-reference' in name for name in uploads), uploads)
+        self.assertIn('BACKUP_AGE_RECIPIENTS', run.stderr)
+        self.assertEqual(len(self.node_archives()), 1)
+        self.assertFalse((self.backups / 'last_success').exists())
 
 if __name__ == '__main__':
     unittest.main()
