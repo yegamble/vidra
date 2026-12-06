@@ -186,7 +186,7 @@ require_embedded_migrate_tag VIDRA_CORE_TAG   "$(env_get VIDRA_CORE_TAG '')"
 require_embedded_migrate_tag VIDRA_SEARCH_TAG "$(env_get VIDRA_SEARCH_TAG '')"
 
 # Sets COMPOSE, EXTERNAL_POSTGRES and EXTERNAL_REDIS.
-vidra_compose_chain
+vidra_compose_chain warn
 
 # This whole script is `docker exec` into the BUNDLED postgres container:
 # dropdb, createdb, pg_restore. With VIDRA_EXTERNAL_POSTGRES=true that container

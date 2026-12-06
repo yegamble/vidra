@@ -1152,6 +1152,7 @@ class CommittedRecordTests(unittest.TestCase):
                     'publisher/playback.go', 'publisher/playback_test.go',
                     'publisher/manifest.go', 'publisher/state.go',
                     'publisher/publish_test.go', 'publisher/state_test.go',
+                    'profile/001-reference-node.sh',
                 }
                 self.assertEqual(reference_files, expected)
                 for relative in sorted(expected):
@@ -1161,7 +1162,8 @@ class CommittedRecordTests(unittest.TestCase):
                         self.assertEqual(archive.extractfile(member).read(),
                                          (ROOT / 'deploy/ipfs-reference' / relative).read_bytes())
         for member in ('./releases/v0.6.4.json', './releases/README.md', './deploy/release-mapping.py',
-                       './docker-compose.ipfs-reference-status.yml', './docker-compose.ipfs-reference-playback.yml'):
+                       './docker-compose.ipfs-reference-status.yml', './docker-compose.ipfs-reference-playback.yml',
+                       './docker-compose.ipfs-reference.yml'):
             self.assertIn(member, names)
 
 

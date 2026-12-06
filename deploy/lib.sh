@@ -22,12 +22,14 @@
 #   * log()     — defined. The messages below carry the caller's own [tag]
 #                 prefix on purpose, so a line about external datastores reads
 #                 as `[backup]` or `[deploy]` rather than as coming from here.
+#   * die()     — defined, for the refusals in vidra_compose_chain.
 #
 # PROVIDES
 #   env_get KEY [DEFAULT]  value from the process env, else $ENV_FILE, else DEFAULT
 #   is_true VALUE          exit 0 for the spellings of "yes" an operator types
 #   edge_profile           prints `edge` unless VIDRA_TLS_MODE=external
-#   vidra_compose_chain    sets COMPOSE=(...), EXTERNAL_POSTGRES, EXTERNAL_REDIS
+#   ipfs_reference_problem why IPFS_REFERENCE_ENABLED cannot work, or nothing
+#   vidra_compose_chain [refuse|warn]  sets COMPOSE=(...), EXTERNAL_POSTGRES, EXTERNAL_REDIS
 #   is_bundle_tree ROOT    exit 0 when ROOT was unpacked, not cloned
 #   bundle_manifest_get ROOT KEY [DEFAULT]   one value from vidra-bundle.manifest
 #   env_snapshot FILE ROOT keeps 10 timestamped generations of an env file
@@ -117,6 +119,69 @@ edge_profile() {
   esac
 }
 
+# ipfs_reference_problem — print why IPFS_REFERENCE_ENABLED cannot work as
+# ruled, or nothing. vidra_compose_chain decides what a finding stops (see its
+# GUARD MODE): deploy.sh refuses, every other caller warns.
+#
+# 1. IPFS_GATEWAY_URL must NOT be on this site's host. The profile serves
+#    verified playback at PUBLIC_BASE_URL/ipfs/*. A copy-mirror gateway on the
+#    same host would answer the same paths: Caddy's /ipfs/* route would shadow
+#    one of them, and vidra-core's QoE classifier (core#696) books same-origin
+#    /ipfs/ as the unverified gateway in that configuration, so verified
+#    first-frame times could never be measured. Compared by HOSTNAME, which is
+#    stricter than an origin match on purpose: an http:// gateway URL on this
+#    host is redirected by Caddy to https:// and lands on the same route.
+#    Percent-escapes, backslashes and non-ASCII are refused in BOTH URLs rather
+#    than normalised: those are where two parsers disagree about the host, and
+#    an env file has no reason to need them (write an IDN as its xn-- A-label).
+# 2. Caddy must be this deployment's edge. The gateway network is joined by
+#    Vidra's Caddy and nothing else; under VIDRA_TLS_MODE=external there is no
+#    Caddy in the project and the node would be reachable by no one.
+# 3. IPFS_REFERENCE_RPC_TOKEN_FILE must be set. The overlay asserts it with
+#    `:?`, so without it EVERY compose command on this chain (ps, exec, stop,
+#    a backup's dump) fails to render. Naming it here turns Compose's bare
+#    interpolation error into a sentence; it cannot keep the warn-mode
+#    callers alive, because their next compose call still fails to render.
+ipfs_reference_problem() {
+  local rc=0
+  if [ -z "$(env_get IPFS_REFERENCE_RPC_TOKEN_FILE '')" ]; then
+    printf '%s' "IPFS_REFERENCE_ENABLED=true but IPFS_REFERENCE_RPC_TOKEN_FILE is not set: docker-compose.ipfs-reference.yml requires it, so every compose command on this chain will fail to render until it is set or the reference profile is turned off."
+    return 0
+  fi
+  if [ "$(env_get VIDRA_TLS_MODE acme)" = external ]; then
+    printf '%s' "IPFS_REFERENCE_ENABLED=true needs Vidra's own Caddy (the /ipfs/* route lives there), but VIDRA_TLS_MODE=external runs none. Turn the reference profile off."
+    return 0
+  fi
+  python3 - "$(env_get PUBLIC_BASE_URL '')" "$(env_get IPFS_GATEWAY_URL '')" <<'PY' || rc=$?
+import sys
+from urllib.parse import urlsplit
+
+def host(raw):
+    raw = raw.strip()
+    if not raw.isascii() or "%" in raw or "\\" in raw:
+        return None
+    try:
+        parts = urlsplit(raw)
+        if parts.scheme.lower() not in ("http", "https"):
+            return None
+        return (parts.hostname or "").rstrip(".").lower() or None
+    except ValueError:
+        return None
+
+public, gateway = sys.argv[1], sys.argv[2]
+if host(public) is None:
+    sys.exit(2)
+if gateway.strip() and host(gateway) in (None, host(public)):
+    sys.exit(3)
+PY
+  case "$rc" in
+    0) ;;
+    2) printf '%s' "IPFS_REFERENCE_ENABLED=true needs a plain-ASCII http(s) PUBLIC_BASE_URL (no %-escapes or backslashes) to check IPFS_GATEWAY_URL against." ;;
+    3) printf '%s' "IPFS_REFERENCE_ENABLED=true conflicts with IPFS_GATEWAY_URL: it is on this site's host, or is not a plain-ASCII http(s) URL (no %-escapes or backslashes). The reference profile serves /ipfs/* on PUBLIC_BASE_URL, so a copy-mirror gateway there would collide with it and verified playback could not be measured. Put the copy-mirror gateway on its own hostname, or turn the reference profile off." ;;
+    *) printf '%s' "IPFS_REFERENCE_ENABLED=true: could not check IPFS_GATEWAY_URL (python3 exit $rc)." ;;
+  esac
+}
+
 # vidra_compose_chain — build the compose invocation from the env file rather
 # than hardcoding it, so `vidra setup` can change the SHAPE of the stack
 # (external datastores, extra profiles) without editing any of these scripts.
@@ -131,8 +196,21 @@ edge_profile() {
 # service used to have no profile, so this is the same set of containers):
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml \
 #     --env-file "$ENV_FILE" --profile core --profile frontend --profile edge
+#
+# GUARD MODE, the optional first argument: `refuse` (the default) or `warn`. A
+# finding may only stop what it predicts. An unworkable reference-profile
+# setting predicts a broken /ipfs/* route, so deploy.sh, which rolls the stack
+# forward, refuses it. Every other caller passes `warn` and still builds the
+# SAME chain, so it addresses the project as it is actually running: backup.sh,
+# restore.sh, rollback.sh, peertube-source-sync.sh, and compose.sh, the
+# pass-through that snapshot restores, the certificate sync, recovery hints and
+# the documented node-stop command all run through.
 vidra_compose_chain() {
-  local profile seen_profiles=""
+  local profile seen_profiles="" guard_mode="${1:-refuse}" problem
+  case "$guard_mode" in
+    refuse|warn) ;;
+    *) die "vidra_compose_chain: guard mode must be refuse or warn, got '${guard_mode}'" ;;
+  esac
 
   COMPOSE=(docker compose
     -f docker-compose.yml
@@ -156,6 +234,29 @@ vidra_compose_chain() {
 
   if is_true "$(env_get IPFS_MANAGED_NODE false)"; then
     COMPOSE+=(-f docker-compose.ipfs-managed.yml)
+  fi
+
+  # The reference node (verified IPFS playback). The overlay and its profile go
+  # in TOGETHER or not at all: the overlay also re-points Caddy's /ipfs/*
+  # snippet, so the file without the profile would open a route to no node.
+  local reference_profile=""
+  if is_true "$(env_get IPFS_REFERENCE_ENABLED false)"; then
+    problem="$(ipfs_reference_problem)"
+    if [ -n "$problem" ]; then
+      if [ "$guard_mode" = refuse ]; then die "$problem"; fi
+      log "WARNING: $problem (continuing: this script does not change the reference node; deploy.sh will refuse until it is fixed)"
+    fi
+    # Set but not visible from here is only ever a warning: the deploy user may
+    # not be able to see a root-owned directory the Docker daemon can, so a
+    # missing file is not proof. If it really is missing, the node fails to
+    # start; nothing else does.
+    local token_file
+    token_file="$(env_get IPFS_REFERENCE_RPC_TOKEN_FILE '')"
+    if [ -n "$token_file" ] && [ ! -e "$token_file" ]; then
+      log "WARNING: IPFS_REFERENCE_RPC_TOKEN_FILE=${token_file} does not exist (or is not visible to this user); ipfs-reference-kubo will not start without it."
+    fi
+    COMPOSE+=(-f docker-compose.ipfs-reference.yml)
+    reference_profile=ipfs-reference
   fi
 
   LOCAL_ATPROTO_PDS=0
@@ -198,7 +299,7 @@ vidra_compose_chain() {
   # --profile core twice changes nothing, but it makes two `ps` outputs annoying
   # to compare.
   # shellcheck disable=SC2046  # word splitting is the point: these are lists.
-  for profile in $(env_get VIDRA_COMPOSE_PROFILES "core frontend") $(env_get EXTRA_COMPOSE_PROFILES "") $(edge_profile); do
+  for profile in $(env_get VIDRA_COMPOSE_PROFILES "core frontend") $(env_get EXTRA_COMPOSE_PROFILES "") $(edge_profile) $reference_profile; do
     case " $seen_profiles " in
       *" $profile "*) continue ;;
     esac

@@ -111,7 +111,7 @@ PGUSER="$(env_get POSTGRES_USER vidra)"
 PGDB="$(env_get POSTGRES_DB vidra)"
 
 # Sets COMPOSE, EXTERNAL_POSTGRES and EXTERNAL_REDIS.
-vidra_compose_chain
+vidra_compose_chain warn
 
 SYNC_SSH="${PEERTUBE_SYNC_SSH-$(env_get PEERTUBE_SYNC_SSH '')}"
 SYNC_SSH_KEY="${PEERTUBE_SYNC_SSH_KEY-$(env_get PEERTUBE_SYNC_SSH_KEY '')}"

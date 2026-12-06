@@ -20,6 +20,7 @@ SCRIPT = ROOT / 'scripts/ci/check-kubo-pins.sh'
 PINNED = (
     'deploy/ipfs-manager.py',
     'deploy/IPFS-MANAGER.md',
+    'docker-compose.ipfs-reference.yml',
     'deploy/ipfs-reference/runtime/README.md',
     'deploy/ipfs-reference/runtime/init-node.py',
     'deploy/ipfs-reference/runtime/network-mode.py',
@@ -81,6 +82,31 @@ class KuboPinTests(unittest.TestCase):
         p = run(self.root)
         self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn('deploy/ipfs-manager.py', p.stderr)
+
+    def test_reference_profile_image_without_digest_fails(self):
+        # The Compose profile pins by digest; a tag-only image is a vanished pin.
+        self.edit('docker-compose.ipfs-reference.yml', 'v0.43.0@sha256:', 'v0.43.0 # sha256:')
+        p = run(self.root)
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('docker-compose.ipfs-reference.yml', p.stderr)
+
+    def test_reference_profile_digest_not_recorded_for_its_version_fails(self):
+        # A different image under the same tag: the digest must be the one
+        # recorded for 0.43.0.
+        self.edit('docker-compose.ipfs-reference.yml', '@sha256:63f5', '@sha256:0000')
+        p = run(self.root)
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('tag and the digest name different images', p.stderr)
+
+    def test_bumping_every_tag_but_not_the_digest_fails(self):
+        # All versions agree on 0.43.2, but the overlay still carries the
+        # 0.43.0 digest and no digest is recorded for 0.43.2.
+        for rel in PINNED:
+            path = self.root / rel
+            path.write_text(path.read_text().replace('0.43.0', '0.43.2'))
+        p = run(self.root)
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('no digest is recorded for that version', p.stderr)
 
     def test_missing_file_fails(self):
         (self.root / 'deploy/ipfs-reference/runtime/vidra-reference-node.service').unlink()

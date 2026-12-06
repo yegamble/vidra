@@ -450,7 +450,7 @@ FRONTEND_PORT="$(env_get FRONTEND_PORT 3000)"
 TLS_MODE="$(env_get VIDRA_TLS_MODE acme)"
 
 # Sets COMPOSE, EXTERNAL_POSTGRES and EXTERNAL_REDIS.
-vidra_compose_chain
+vidra_compose_chain refuse
 
 require_compose_version
 require_known_tls_mode
