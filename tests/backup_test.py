@@ -31,6 +31,8 @@ args=sys.argv[1:]
 if args[0]=='compose' and args[-3:]==['ps','-q','postgres']:
  print('test-postgres')
 elif 'pg_dump' in args:
+ if os.environ.get('DUMP_HANG'):
+  pathlib.Path(os.environ['DUMP_HANG']).write_text('dumping'); import time; time.sleep(30)
  sys.stdout.buffer.write(b'synthetic archive')
  sys.exit(int(os.environ.get('DUMP_EXIT','0')))
 elif 'pg_restore' in args:
@@ -39,8 +41,18 @@ elif 'pg_restore' in args:
  pathlib.Path(os.environ['PROBE']).write_text(json.dumps({p.name:p.stat().st_mode & 0o777 for p in root.iterdir()}))
 elif args[0] in ('pause','unpause','inspect','run') or args[-3:]==['ps','-q','ipfs-reference-kubo']:
  with open(os.environ['KUBO_LOG'],'a') as out: out.write(json.dumps(args)+'\\n')
- if args[0]=='inspect': print('sha256:kubo-image')
+ # The node's pause state persists across calls, like the real daemon's:
+ # pausing a paused container fails, and so does unpausing a running one.
+ state=pathlib.Path(os.environ['KUBO_STUB_STATE'])
+ paused=state.exists() and state.read_text()=='paused'
+ if args[0]=='inspect': print('sha256:kubo-image', 'true' if paused else 'false')
  elif args[0]=='ps' or args[0]=='compose': print(os.environ.get('KUBO_CID','test-kubo'))
+ elif args[0]=='pause':
+  if paused: sys.exit('Error response from daemon: container is already paused')
+  state.write_text('paused')
+ elif args[0]=='unpause':
+  if not paused: sys.exit('Error response from daemon: container is not paused')
+  state.write_text('running')
  elif args[0]=='run':
   if os.environ.get('KUBO_TAR_HANG'):
    pathlib.Path(os.environ['KUBO_TAR_HANG']).write_text('paused'); import time; time.sleep(30)
@@ -59,6 +71,7 @@ else:
                     'ENV_FILE': 'env/production.env', 'HEALTHCHECKS_URL': '',
                     'BACKUP_RCLONE_REMOTE': '', 'BACKUP_S3_URI': '',
                     'CRYPT_REMOTES': '', 'KUBO_LOG': str(self.root / 'kubo.jsonl'),
+                    'KUBO_STUB_STATE': str(self.root / 'kubo.state'),
                     # Never let a developer's real /etc/vidra/backup.env leak in.
                     'BACKUP_HOST_ENV_FILE': str(self.root / 'absent-host.env'),
                     'VIDRA_EXTERNAL_POSTGRES': 'false', 'VIDRA_EXTERNAL_REDIS': 'false'}
@@ -588,9 +601,65 @@ open(sys.argv[sys.argv.index('-o') + 1], 'wb').write(b'AGE-CIPHERTEXT')
         self.assertTrue(marker.exists(), 'the archive step never started')
         os.killpg(proc.pid, signal.SIGTERM)
         _, err = proc.communicate(timeout=20)
-        self.assertNotEqual(proc.returncode, 0)
+        # 143, not a stale 0: the EXIT trap must see the signal as a failure.
+        self.assertEqual(proc.returncode, 143, err)
         self.assertEqual(self.kubo_calls()[-1], 'unpause', err)
+        self.assertEqual((self.root / 'kubo.state').read_text(), 'running')
         self.assertEqual(self.node_archives(), [])
+
+    def test_a_signal_with_the_flag_off_still_reports_failure(self):
+        """Without the signal traps bash runs the EXIT trap with a stale status
+        of 0, so a killed run pinged nothing and exited as if it succeeded."""
+        import signal, time
+        marker = self.root / 'dumping'
+        proc = subprocess.Popen(['bash', 'deploy/backup.sh'], cwd=self.root, start_new_session=True,
+                                env={**self.env, 'DUMP_HANG': str(marker)},
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        deadline = time.time() + 20
+        while not marker.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(marker.exists(), 'the dump never started')
+        os.killpg(proc.pid, signal.SIGTERM)
+        _, err = proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 143, err)
+        self.assertEqual(self.kubo_calls(), [])
+        self.assertFalse((self.backups / 'last_success').exists())
+
+    def test_a_node_left_paused_by_an_earlier_run_is_unpaused_first(self):
+        """A run killed by SIGKILL while the node was paused leaves it paused;
+        `docker pause` on it then fails, so without this every later run failed
+        the same way and /ipfs/* stayed frozen."""
+        self.enable_reference_node()
+        (self.root / 'kubo.state').write_text('paused')
+        run = self.run_backup()
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(self.kubo_calls(), ['ps', 'inspect', 'unpause', 'pause', 'run', 'unpause'])
+        self.assertIn('left paused by an earlier run', run.stdout)
+        self.assertEqual((self.root / 'kubo.state').read_text(), 'running')
+        self.assertEqual(len(self.node_archives()), 1)
+        self.assertTrue((self.backups / 'last_success').exists())
+
+    def test_an_archive_that_outlives_its_timeout_unpauses_and_fails_the_run(self):
+        self.enable_reference_node()
+        marker = self.root / 'paused'
+        run = self.run_backup(KUBO_TAR_HANG=str(marker), BACKUP_IPFS_REFERENCE_TIMEOUT='1')
+        self.assertTrue(marker.exists(), 'the archive step never started')
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn('timed out after 1s', run.stderr)
+        self.assertEqual(self.kubo_calls()[-1], 'unpause')
+        self.assertEqual((self.root / 'kubo.state').read_text(), 'running')
+        self.assertEqual(self.node_archives(), [])
+        self.assertEqual(list(self.backups.glob('*.part')), [])
+        self.assertTrue(list(self.backups.glob('vidra-2*.dump.gz')))
+        self.assertFalse((self.backups / 'last_success').exists())
+
+    def test_a_malformed_timeout_fails_the_run_without_pausing(self):
+        self.enable_reference_node()
+        run = self.run_backup(BACKUP_IPFS_REFERENCE_TIMEOUT='10m')
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn('BACKUP_IPFS_REFERENCE_TIMEOUT', run.stderr)
+        self.assertNotIn('pause', self.kubo_calls())
+        self.assertTrue(list(self.backups.glob('vidra-2*.dump.gz')))
 
     def test_the_node_archive_goes_off_site_encrypted(self):
         self.enable_reference_node()
