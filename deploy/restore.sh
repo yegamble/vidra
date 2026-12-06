@@ -21,7 +21,9 @@
 #                             node archive to restore. Default: the one backup.sh
 #                             wrote with the dump (vidra-ipfs-reference-<stamp>
 #                             .tar.gz beside vidra-<stamp>.dump.gz). Missing or
-#                             unusable only WARNS; the database restore goes on.
+#                             unusable only WARNS; the database restore goes on,
+#                             and so does one whose timestamp is not the dump's
+#                             (it WARNS that pin ledger and node may disagree).
 #
 # Accepts either a .dump or a .dump.gz produced by deploy/backup.sh or
 # deploy/deploy.sh (both write custom-format archives).
@@ -83,6 +85,7 @@ REQUIRE_MEDIA_CONSISTENT=0
 RESTORE_MEDIA_TIMEOUT="${RESTORE_MEDIA_TIMEOUT:-24h}"
 DUMP=""
 KUBO_ARCHIVE=""
+KUBO_ARCHIVE_NAMED=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --yes|-y) FORCE=1 ;;
@@ -93,8 +96,8 @@ while [ $# -gt 0 ]; do
       # errexit ended the run silently; `--ipfs-reference-archive --yes` took
       # "--yes" as the archive.
       case "${2:-}" in ''|-*) die "--ipfs-reference-archive needs a file: --ipfs-reference-archive backups/vidra-ipfs-reference-<stamp>.tar.gz" ;; esac
-      KUBO_ARCHIVE="$2"; shift ;;
-    -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
+      KUBO_ARCHIVE="$2"; KUBO_ARCHIVE_NAMED=1; shift ;;
+    -h|--help) sed -n '2,54p' "$0"; exit 0 ;;
     -*) die "unknown option: $1" ;;
     *)  DUMP="$1" ;;
   esac
@@ -478,7 +481,25 @@ if is_true "$(env_get IPFS_REFERENCE_ENABLED false)"; then
   else
     KUBO_RESTORE=1
     log "reference node archive $(basename "$KUBO_ARCHIVE") will be restored before start-up"
+    # A derived archive pairs with the dump by construction. One named by hand
+    # may come from a different backup: the database's pin ledger then
+    # describes one moment and the node's pins another, and nothing reconciles
+    # them today. Warned, not refused — an older node repo can still be the
+    # best one on hand, and it must not cost the database restore.
+    if [ -n "$KUBO_ARCHIVE_NAMED" ]; then
+      kubo_stamp_re='^[0-9]{8}T[0-9]{6}Z$'
+      dump_stamp="$(basename "$DUMP")"; dump_stamp="${dump_stamp#vidra-}"; dump_stamp="${dump_stamp%%.dump*}"
+      kubo_stamp="$(basename "$KUBO_ARCHIVE")"; kubo_stamp="${kubo_stamp#vidra-ipfs-reference-}"; kubo_stamp="${kubo_stamp%.tar.gz}"
+      if ! [[ "$dump_stamp" =~ $kubo_stamp_re && "$kubo_stamp" =~ $kubo_stamp_re ]]; then
+        printf '[restore] WARNING: the timestamp of %s cannot be matched to the dump %s (names other than vidra-<UTC>.dump.gz / vidra-ipfs-reference-<UTC>.tar.gz carry none), so it may come from a different backup: the database'"'"'s pin ledger and the node'"'"'s pins may disagree. Restoring it as asked.\n' "$(basename "$KUBO_ARCHIVE")" "$(basename "$DUMP")" >&2
+      elif [ "$dump_stamp" != "$kubo_stamp" ]; then
+        printf '[restore] WARNING: %s is from %s but the dump is from %s: the database'"'"'s pin ledger and the node'"'"'s pins may disagree. Restoring it as asked.\n' "$(basename "$KUBO_ARCHIVE")" "$kubo_stamp" "$dump_stamp" >&2
+      fi
+    fi
   fi
+elif [ -n "$KUBO_ARCHIVE" ]; then
+  # Ignoring it silently would let an operator believe the node was restored.
+  printf '[restore] WARNING: --ipfs-reference-archive %s was given but IPFS_REFERENCE_ENABLED is not true in %s, so the reference node repo is NOT restored. Continuing with the database restore.\n' "$KUBO_ARCHIVE" "$ENV_FILE" >&2
 fi
 
 # --- stop everything holding a connection --------------------------------------
@@ -707,6 +728,62 @@ esac
 # runs AFTER the database was reloaded, so a bare failing call would end the
 # run under errexit with the site never started. A failure warns and the site
 # still comes up.
+#
+# The archive is extracted into a staging directory INSIDE the volume (so
+# every move below is a rename on one filesystem, never a second full copy)
+# and checked for ipfs/config before anything in the live repo is touched:
+# wiping first meant a truncated archive left the volume empty and the node
+# started with a fresh identity, with only a tar error to say so.
+#
+# The swap then RENAMES, never deletes, until the new repo is verified in
+# place, so whatever stops it — an error, a signal, SIGKILL, the container
+# being killed — one complete repo is always on the volume (a power cut is
+# not covered: nothing here fsyncs the renames):
+#   1. move the old entries aside into .vidra-old (staging holds the whole
+#      new repo throughout);
+#   2. rename staging to .vidra-new, marking that step 1 completed, then move
+#      the new entries in (.vidra-old holds the whole old repo throughout);
+#   3. verify .vidra-new emptied and config is in place; only then remove
+#      .vidra-old.
+# Every move is checked AFTERWARDS, because `find -exec mv {} … ";"` exits 0
+# even when mv fails: the leftover check after step 1 and the rmdir after
+# step 2 are what turn a partial move into a failure. The EXIT trap removes
+# staging only until step 1 starts (it is the new repo's only copy after
+# that); a trap does not run on SIGKILL, which is why correctness rests on the
+# ordering, not on the trap. Which .vidra-* dirs are left says exactly where a
+# swap stopped, and the next run REFUSES to start while .vidra-old or
+# .vidra-new exists rather than guess; deploy/README.md ("Restoring the
+# reference IPFS node") gives the commands for each case.
+#
+# Every path in the script is a literal: its rm -rf runs over the node's
+# identity, and a variable that expanded empty or wrong would aim it
+# elsewhere. Single quotes keep this shell from expanding anything in it.
+# tests/restore_ipfs_reference_test.py asserts deploy/README.md carries this
+# exact text as the hand-repair command.
+KUBO_EXTRACT='set -e
+if [ -e /data/ipfs/.vidra-old ] || [ -e /data/ipfs/.vidra-new ]; then
+  echo "refusing: /data/ipfs/.vidra-old or /data/ipfs/.vidra-new exists, so an earlier restore stopped mid-swap and one of them may hold the only complete repo. Nothing was changed. Follow Restoring the reference IPFS node in deploy/README.md." >&2
+  exit 1
+fi
+trap "rm -rf /data/ipfs/.vidra-restore" EXIT
+rm -rf /data/ipfs/.vidra-restore
+mkdir /data/ipfs/.vidra-restore
+tar -xzf - -C /data/ipfs/.vidra-restore
+test -f /data/ipfs/.vidra-restore/ipfs/config
+trap - EXIT
+mkdir /data/ipfs/.vidra-old
+find /data/ipfs -mindepth 1 -maxdepth 1 ! -name ".vidra-*" -exec mv {} /data/ipfs/.vidra-old/ ";"
+if find /data/ipfs -mindepth 1 -maxdepth 1 ! -name ".vidra-*" | grep -q .; then
+  echo "could not move the old repo aside; the new one is intact in /data/ipfs/.vidra-restore/ipfs. See deploy/README.md." >&2
+  exit 1
+fi
+mv /data/ipfs/.vidra-restore /data/ipfs/.vidra-new
+find /data/ipfs/.vidra-new/ipfs -mindepth 1 -maxdepth 1 -exec mv {} /data/ipfs/ ";"
+if ! rmdir /data/ipfs/.vidra-new/ipfs /data/ipfs/.vidra-new || ! test -f /data/ipfs/config; then
+  echo "could not move the new repo into place; the old one is intact in /data/ipfs/.vidra-old. See deploy/README.md." >&2
+  exit 1
+fi
+rm -rf /data/ipfs/.vidra-old'
 if [ "$KUBO_RESTORE" -eq 1 ]; then
   log "restoring the reference IPFS node repo from $(basename "$KUBO_ARCHIVE")"
   if ! "${COMPOSE[@]}" stop ipfs-reference-kubo; then
@@ -716,12 +793,11 @@ if [ "$KUBO_RESTORE" -eq 1 ]; then
     && KUBO_CID="$("${COMPOSE[@]}" ps -a -q ipfs-reference-kubo)" && [ -n "$KUBO_CID" ] \
     && KUBO_IMAGE="$(docker inspect -f '{{.Image}}' "$KUBO_CID")" \
     && docker run --rm -i --network none --user 1000:100 --volumes-from "$KUBO_CID" \
-      --entrypoint sh "$KUBO_IMAGE" -c 'find /data/ipfs -mindepth 1 -maxdepth 1 -exec rm -rf {} + && tar -xzf - -C /data' \
-      < "$KUBO_ARCHIVE"; then
+      --entrypoint sh "$KUBO_IMAGE" -c "$KUBO_EXTRACT" < "$KUBO_ARCHIVE"; then
     log "reference node repo restored"
   else
     KUBO_RESTORE=0
-    printf '[restore] WARNING: restoring the reference node repo FAILED (output above); ipfs-reference-kubo stays stopped and its volume may be partly replaced. Do NOT re-run this script for it (that restores the database again); follow "Restoring the reference IPFS node" in deploy/README.md with %s.\n' "$KUBO_ARCHIVE" >&2
+    printf '[restore] WARNING: restoring the reference node repo FAILED (output above); ipfs-reference-kubo stays stopped. A failed extract or check leaves its volume as it was; a failure during the swap leaves one complete repo in it plus .vidra-* dirs that say where it stopped. Do NOT re-run this script for it (that restores the database again); follow "Restoring the reference IPFS node" in deploy/README.md with %s.\n' "$KUBO_ARCHIVE" >&2
   fi
 fi
 
