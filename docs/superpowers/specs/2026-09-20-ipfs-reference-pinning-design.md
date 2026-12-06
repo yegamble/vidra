@@ -3,7 +3,8 @@
 Date: 2026-09-20 · Decisions recorded: 2026-10-13, 2026-12-05 · Status: **Tier A
 approved; reference pinning authorised to build on 2026-12-05 in the shape ruled
 in section 0 — the 2026-10-13 deferral of Tier B is superseded; D1, D3 and D4
-remain unruled** · Repos: vidra-core (C), vidra (M), vidra-user (U)
+remain unruled. Partly built: merged, unreleased, not deployed (0.6), with known
+gaps (0.7)** · Repos: vidra-core (C), vidra (M), vidra-user (U)
 
 > **Superseded on 2026-12-05 (Tier B deferral only).** The owner's instruction of
 > 2026-12-05 authorises building reference pinning; section 0 records it and the
@@ -42,10 +43,11 @@ That history is itself a finding, and it shapes the recommendation.
 
 ## 0. Rulings of 2026-12-05 (supersede the Tier B deferral)
 
-Recorded on 2026-12-05. This section records what was ruled and nothing more;
-anything it does not mention is still governed by sections 1–14, and anything
-those sections say about Tier B that this section contradicts is superseded
-(0.7 lists the passages).
+Recorded on 2026-12-05; state updated 2026-12-06. Sections 0.1–0.5 record what
+was ruled and nothing more; 0.6 and 0.7 record what is built and what is
+missing, as read from the code. Anything this section does not mention is still
+governed by sections 1–14, and anything those sections say about Tier B that
+this section contradicts is superseded (0.8 lists the passages).
 
 ### 0.1 Owner rulings
 
@@ -76,8 +78,25 @@ stronger than the label.
    war room loop to start/continue work on this"*, authorises building reference
    pinning. It supersedes the 2026-10-13 deferral of Tier B (D2 in section 12).
 
+**Round 3.** Source: the owner's answers to a further round of questions on
+2026-12-05, labels quoted verbatim as above.
+
+9. **Hold-back clock:** **"Since public, existing count now"** — option text:
+   *"Same rule, but videos already public at deploy are treated as having
+   waited, so the existing catalogue enrols immediately (within the daily
+   budget)."* "Same rule" refers to the option *"Clock starts when the video
+   becomes public and published; going private and back restarts it."*
+10. **Object ID:** **"Leave version ID out (Recommended)"** — option text:
+    *"Works on local and unversioned storage and after a bucket restore. Kubo
+    still hash-checks every block, so a changed object is refused, not served."*
+11. **Proxied path:** **"Leave it as it is (Recommended)"** — option text: *"Only
+    the new verified path is opt-in and hls.js-only. The proxied path keeps
+    today's behaviour until it is retired."*
+12. **Viewer limit default:** **"100 Mbit/s (Recommended)"** — a total across
+    viewers, admin-configurable; 100 Mbit/s = 12,500,000 bytes/s.
+
 **D1 and D3, as worded in section 12, were not separately ruled** and stay marked
-unruled. Ruling 3 chooses the chunk size of the design ruled here; it does not by
+unruled. None of rulings 9–12 settles either by its own text. Ruling 3 chooses the chunk size of the design ruled here; it does not by
 its own text answer D3's alternatives as worded (a per-row chunker record for
 rows never pinned before, CIDs that differ by vintage). D4 was not asked.
 
@@ -149,51 +168,150 @@ catalogue: the **1 MiB chunker** · **CID v1** · **raw leaves** ·
 **wrap-with-directory** · the **origin URL form** · the **oid derivation** · the
 **`/ipfs/` path namespace**.
 
-### 0.6 What is already built — the rest of this document is stale on it
+Ruling 10 fixes what the oid derivation leaves out: no storage version id. As
+merged, vidra-core's `internal/ipfsreference/params.go` derives the oid as the
+SHA-256 of video id, master key, relative path and size, and its comment takes a
+narrower view of "frozen" than this list: the enroller records each oid in the
+ledger and the origin never recomputes it, so a changed derivation would affect
+only later enrolments. This list is the ruling and is left as ruled; the
+difference is noted, not resolved, here. The derivation also carries no content
+hash. That is not ruling 10 and not an owner ruling: `params.go` records it as
+an architect ruling of 2026-12-05 (core stores no SHA-256 for HLS objects, and
+hashing them first would double enrolment egress).
 
-Sections 1, 11 and 12 describe Tier B as unbuilt. That is no longer true of the
-meta repo: checked against `vidra` `origin/main` at `871405e` on 2026-12-05, it
-carries **one-video, operator-approved reference tooling** (first commits
-2026-11-26) that this document never describes:
+### 0.6 What is built, and how far — the rest of this document is stale on it
 
-- `deploy/ipfs-reference/prepare.py` + `PREPARATION.md` — prepares a candidate
-  manifest for one eligible native HLS generation (exact S3 VersionId, length and
-  SHA-256 per object, an opaque origin id), reading core's
-  `public.ipfs_public_reference_videos` view (vidra-core migration 0194).
-- `deploy/ipfs-reference/origin.py` and `runtime/native/` — a reference origin
-  that serves only approved objects at their recorded version; the native variant
-  is a separate, dormant-by-default Compose project that re-checks the
-  eligibility view around each read.
-- `deploy/ipfs-reference/publisher/` — a Go publisher that adds one approved
-  manifest with `nocopy`, CIDv1, raw leaves and wrap-with-directory, keeps a
-  journal, and reconciles/withdraws.
-- `deploy/ipfs-reference/runtime/` — systemd units for an isolated Kubo 0.43.0
-  node, offline by default, with a token-restricted loopback RPC, and
-  `network-mode.py` as the operator's offline/online switch.
-- `docker-compose.ipfs-reference-playback.yml` and
-  `docker-compose.ipfs-reference-status.yml` — overlays that hand the api a
-  read-only playback socket and an aggregate status file.
-- `tests/ipfs_reference_*_test.py` — unit suites for the above.
+Sections 1, 11 and 12 describe Tier B as unbuilt. That is no longer true.
+**Checked on 2026-12-06 against `origin/main` of vidra `1650256`, vidra-core
+`cce91d6` and vidra-user `fc27f82`** by reading the code, not the PR
+descriptions.
 
-How that tooling stands against the rulings, as read from the tree (not a
-review of it):
+**Status words, used strictly.** *Merged* = on `main`. *Released* = in a tagged
+release. *Deployed* = running on an instance. **Everything listed in this
+section is merged and unreleased**: the newest tag in each repo is v0.7.44,
+and no commit cited below is contained in it. (The exceptions are older and
+named where they appear: migration 0194, the eligibility view, ships in
+vidra-core v0.7.44, and the one-video tooling predates this slice.)
+**Nothing in this slice is deployed**; whether a given instance runs v0.7.44,
+and so already has migration 0194, is that instance's record, not this
+document's. Apart from one CI check — vidra-core's `TestIntegrationReferencePinEquality`,
+which adds a fixed tree with the frozen parameters to a throwaway Kubo container
+in core's `ipfs-integration` lane and compares the root — none of it has run
+against a real Kubo node in the `ipfs-reference` profile, a real bucket, or a
+real browser.
 
-- It is **per-video and operator-approved**; the ruled design is an automatic,
-  level-triggered enroller with a hold-back (0.1 ruling 2) and a core ledger
-  `ipfs_reference_pins` (0.3). No such table, no enroller, no `ipfs-reference`
-  Compose profile, no same-origin `/ipfs/*` Caddy handle and no `ipfs_verified`
-  session field were found (the last two by code search of vidra-core and
-  vidra-user).
-- **Its chunk size is not the frozen one.** The publisher's add sets no chunker,
-  so Kubo's 256 KiB default applies, and `publisher/manifest.go` fixes
-  `blockSize = 256 << 10`. Roots it produces will not equal a rebuild under the
-  frozen 1 MiB chunker (0.5).
-- The node's init script sets `Gateway.NoFetch` but not
-  `DeserializedResponses=false` (0.4).
+**vidra (meta), merged:**
 
-Whether to adapt or retire that tooling is not ruled here.
+- `docker-compose.ipfs-reference.yml` (#521) — the `ipfs-reference` profile,
+  part 1: a digest-pinned Kubo 0.43.0 node on three `internal` networks, added
+  to the chain by `deploy/lib.sh` only when `IPFS_REFERENCE_ENABLED=true`. Its
+  init script (`deploy/ipfs-reference/profile/001-reference-node.sh`) sets
+  `Gateway.NoFetch=true`, `Gateway.DeserializedResponses=false`, empty swarm
+  and announce addresses, no bootstrap peers, and binds the RPC and the gateway
+  to per-network addresses.
+- `deploy/Caddyfile.ipfs-gateway.on` / `.off` (#520) — the same-origin
+  `/ipfs/*` handle as ruled in 0.4; the `.off` snippet, mounted by default,
+  answers 404.
+- Backup, restore and rollback of the reference node's repo (#523, #524, #525).
+- The earlier one-video tooling under `deploy/ipfs-reference/` (first commits
+  2026-11-26) now adds at the frozen 1 MiB chunker and refuses old-chunker
+  receipts (#519). Whether to adapt or retire that tooling is still not ruled.
 
-### 0.7 Passages below that the 2026-12-05 rulings supersede
+**vidra-core, merged** (in `internal/ipfsreference/`, migrations 0199–0206
+on top of 0194's eligibility view, and two subcommands of the api binary):
+
+- The ledger `ipfs_reference_pins` (migration 0200) and the hold-back clock
+  `video_public_since` (0201), which implements ruling 9: a trigger starts the clock when a
+  video becomes public and published and restarts it when it leaves; videos
+  already public on a first deploy are backfilled as having waited.
+- The frozen parameters and the oid derivation without a version id
+  (`params.go`; ruling 10).
+- `ipfs-reference-origin` — the approval-gated origin: positive approval cache
+  clamped to 10 s, no byte cache, a least-privilege database role (0203), and
+  per-consumer byte counters (0200, 0204).
+- `ipfs-reference-enroll` — the enrolment loop under a single-enroller lock,
+  with a per-tenure epoch fencing its ledger writes (0206), plus a reconcile
+  pass.
+- The withdrawal sweep (`enroll/withdraw.go`): removes the pin and the blocks.
+  **Not wired — see 0.7.**
+- The playback session field `ipfs_verified`, the `GET /instance`
+  `ipfs_playback` block (`verified_default`, `reference_enrolment`,
+  `holdback_days`), the `ipfs-verified` QoE source, the `ipfs_reference_ledger`
+  component on `/admin/system`, the `IPFS_VERIFIED_PLAYBACK` flag (default off),
+  and four admin settings with the ruled defaults: hold-back 7 days, daily
+  budget 25 GiB, viewer throughput 12,500,000 bytes/s (ruling 12), verified
+  playback default off (ruling 7).
+- A view-vs-gate parity test
+  (`internal/httpapi/ipfs_reference_view_parity_integration_test.go`).
+
+**vidra-user, merged:**
+
+- The hls.js loader that reads by content address through
+  `@helia/verified-fetch` (pinned at an exact version, dynamically imported),
+  the loader seam in the hls.js engine, and the parsing of `ipfs_verified`.
+- The viewer's opt-in choice (#538): hls.js only; the native engine is never
+  handed a verified route's URL. The two viewer strings in 0.4 are in
+  `lib/i18n/en/panels.ts` verbatim.
+- Admin: the verified-IPFS settings form (#537) and the ledger status (#539).
+- The proxied path (`ipfs_hls_url`) is unchanged, as ruling 11 asks.
+
+**Not built** (not found by code search on the commits above):
+
+- **No origin or enroller service in any Compose file.** Both exist only as
+  subcommands of the api binary; `docker-compose.ipfs-reference.yml` says the
+  origin and the enroller "join in a later overlay change". Until they do, the
+  profile's node is empty and nothing is ever enrolled on a Compose deployment.
+- **No creator-facing disclosure** (0.3). Core publishes
+  `reference_enrolment` and `holdback_days`; vidra-user reads
+  `reference_enrolment` to decide whether to offer the viewer the IPFS choice
+  and in the admin settings form, and nowhere a creator sees.
+- **No swarm switch.** 0.4 rules swarm announcement an operator switch, default
+  off; the profile's init script empties the swarm addresses unconditionally,
+  so today there is no way to turn it on.
+
+### 0.7 Known gaps, confirmed in the code
+
+- **Swarm reads are not charged against the daily cap.** The origin knows two
+  consumers, `enrolment` and `gateway`
+  (`internal/ipfsreference/origin/handler.go`): any read of a *pinned* row is
+  counted as a viewer read — throughput-limited, never capped daily — and only
+  reads of *enrolling* rows count against the daily budget. A read the node
+  makes to serve another IPFS peer would be a pinned-row read and so would fall
+  under the viewer limit, not the 25 GiB/day cap ruling 6 assigns it. The budget
+  table allows a `swarm` consumer, but nothing writes it (0204's origin function
+  takes `enrolment` and `gateway` only), so the admin page's
+  `swarm_bytes_today` always reads 0. Today this is masked, not
+  fixed: the reference node runs with no swarm at all.
+- **The withdrawal sweep is not wired, so nothing withdraws an enrolled video.**
+  `cmd/api/ipfs_reference_enroll.go` leaves the loop's `Withdraw` hook nil ("the
+  Sweeper's unpins and block removals act on the node, which no database token
+  fences"), and nothing else constructs a `Sweeper`. What does still happen
+  when a video leaves the eligibility view (private, blocked, deleted, …): the
+  origin's per-read approval joins that view, so the node can no longer read
+  the video's bytes through the origin — after the origin's positive approval
+  cache expires, up to 10 s — and the playback session stops offering the
+  root. What does not: the ledger row stays `pinned`, the node keeps the pin
+  and the blocks it stores itself (the dag-pb nodes; the raw leaves are URL
+  references to the origin), and nothing removes them. Those retained blocks
+  are still on the node after the video has left the view. Security: needs
+  owner attention before the `/ipfs/*` route is switched on for any instance;
+  the sweep must be wired first.
+- **The open-report check happens only at enrolment.** The candidate query and
+  the gate re-asked just before pinning both exclude a video with an open report
+  (`internal/store/queries/ipfs_reference.sql`); the leaving-the-gate query the
+  sweep would use deliberately does not, and its comment records whether a
+  post-enrolment report should withdraw as an open owner question. A report
+  filed after enrolment changes nothing.
+- **Admins see failure counts, not which videos failed.** The
+  `ipfs_reference_ledger` component reports counts per state (including
+  retryable and permanent failures) and today's bytes; by design no video id,
+  root CID or error code reaches the page.
+- **No enroller service in Compose yet** (0.6), so the profile enrols nothing
+  on a Compose deployment.
+
+No owner decision on any of these is recorded here.
+
+### 0.8 Passages below that the 2026-12-05 rulings supersede
 
 | Where | What it said | Now |
 |---|---|---|
@@ -816,7 +934,7 @@ normal delivery.
 
 ## 9. Surfaces
 
-> *Written for the superseded mode-on-the-existing-node shape (see 0.7). The
+> *Written for the superseded mode-on-the-existing-node shape (see 0.8). The
 > surfaces the 2026-12-05 rulings add — the viewer's opt-in "Use IPFS" choice and
 > the admin setting that can make it the default (0.1 ruling 7), the hold-back K
 > (ruling 2), the egress cap (ruling 4), the viewer wording, creator disclosure,
@@ -916,7 +1034,8 @@ Small PRs, each merged before the next.
 **Tier B — only if D2 says so:** *(Superseded 2026-12-05 as a build order. D2's
 deferral no longer holds (0.1 ruling 8), and PRs 8–14 below build the
 mode-on-the-existing-node shape the council replaced (0.3–0.4). Kept as
-history; the build order for the ruled shape is not written here yet.)*
+history; the build order for the ruled shape is not written here. What has
+been built of it, and what is missing, is in 0.6 and 0.7.)*
 8. M + C — the RPC credential: manager, healthchecks, core client (6.5).
 9. C — `SourceURL` on `DirEntry`, the tiny-file pre-copy, the mode column, and the
    unmanaged drain persisting its tree prefix before the add; no caller sets the
