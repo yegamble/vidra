@@ -2002,6 +2002,8 @@ do not re-run `restore.sh`. Repeat the step by hand instead:
 `./deploy/compose.sh stop ipfs-reference-kubo`, then
 `docker run --rm -i --network none --user 1000:100 --volumes-from <kubo container> --entrypoint sh <its image> -c 'find /data/ipfs -mindepth 1 -maxdepth 1 -exec rm -rf {} + && tar -xzf - -C /data' < <archive>`,
 then `./deploy/compose.sh up -d --no-build ipfs-reference-kubo`.
+A restored archive's node config is trusted as it stands (the node runs
+whatever its `config` says), so only restore archives you made yourself.
 
 With the profile on, `rollback.sh` refuses a core older than
 `MIN_IPFS_REFERENCE_CORE_TAG` (`deploy/lib.sh`) unless you pass

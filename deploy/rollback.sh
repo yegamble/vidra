@@ -60,7 +60,8 @@
 #
 # With IPFS_REFERENCE_ENABLED=true it also REFUSES, until you pass
 # --allow-ipfs-reference-below-floor, a core older than
-# MIN_IPFS_REFERENCE_CORE_TAG (deploy/lib.sh): that core does not maintain the
+# MIN_IPFS_REFERENCE_CORE_TAG (deploy/lib.sh), or a core tag that is not
+# vMAJOR.MINOR.PATCH and so cannot be compared: that core may not maintain the
 # reference node. Instances without the profile are never checked, and while
 # the floor is empty (no such core released yet) nobody is.
 #
@@ -311,9 +312,13 @@ require_embedded_migrate_tag VIDRA_SEARCH_TAG "$SEARCH_TAG"
 
 # THE REFERENCE-NODE FLOOR (MIN_IPFS_REFERENCE_CORE_TAG, deploy/lib.sh). It
 # predicts something only on an instance that turned the profile on, so it
-# never stops any other rollback; and it is a warning with an override, not a
-# hard gate, because an older core breaks the IPFS side, not the site. An empty
-# floor (no such core released yet) is not checked.
+# never stops any other rollback. Below the floor it REFUSES, and
+# --allow-ipfs-reference-below-floor overrides the refusal: an older core
+# breaks the IPFS side, not the site, so the operator may knowingly accept it.
+# A core tag semver_ge cannot parse (rc 2) is reported as UNCHECKABLE, not as
+# older, exactly as require_embedded_migrate_tag separates the two; the same
+# override covers it. An empty floor (no such core released yet) is not
+# checked.
 ipfs_reference_floor_gate() {
   local rc=0 finding
   is_true "$(env_get IPFS_REFERENCE_ENABLED false)" || return 0
@@ -323,13 +328,17 @@ ipfs_reference_floor_gate() {
     return 0
   fi
   semver_ge "$CORE_TAG" "$MIN_IPFS_REFERENCE_CORE_TAG" || rc=$?
-  [ "$rc" -ne 0 ] || return 0
-  finding="IPFS_REFERENCE_ENABLED=true, and core ${CORE_TAG} is older than ${MIN_IPFS_REFERENCE_CORE_TAG}, the first core with the reference node's enroller and origin. That core runs neither, so nothing maintains the node while it runs: a video unpublished, made private or removed in that time is not withdrawn from it and stays readable at /ipfs/* until a newer core removes its blocks."
+  local consequence="nothing maintains the node while it runs: a video unpublished, made private or removed in that time is not withdrawn from it and stays readable at /ipfs/* until a newer core removes its blocks."
+  case "$rc" in
+    0) return 0 ;;
+    2) finding="IPFS_REFERENCE_ENABLED=true, and core ${CORE_TAG} is not a vMAJOR.MINOR.PATCH tag, so whether it reaches ${MIN_IPFS_REFERENCE_CORE_TAG} (the first core with the reference node's enroller and origin) could not be checked. If it is older, ${consequence}" ;;
+    *) finding="IPFS_REFERENCE_ENABLED=true, and core ${CORE_TAG} is older than ${MIN_IPFS_REFERENCE_CORE_TAG}, the first core with the reference node's enroller and origin. That core runs neither, so ${consequence}" ;;
+  esac
   if [ "$ALLOW_IPFS_REFERENCE_BELOW_FLOOR" -eq 1 ]; then
     log "WARNING: ${finding} --allow-ipfs-reference-below-floor was given, so this rollback proceeds."
     return 0
   fi
-  die "WARNING: ${finding} Refusing without an explicit override: set IPFS_REFERENCE_ENABLED=false in ${ENV_FILE} first (the /ipfs/* route closes when Caddy is recreated), or re-run with --allow-ipfs-reference-below-floor. Nothing was changed: ${ENV_FILE} was NOT rewritten."
+  die "REFUSED: ${finding} Refusing without an explicit override: set IPFS_REFERENCE_ENABLED=false in ${ENV_FILE} first (the /ipfs/* route closes when Caddy is recreated), or re-run with --allow-ipfs-reference-below-floor. Nothing was changed: ${ENV_FILE} was NOT rewritten."
 }
 ipfs_reference_floor_gate
 

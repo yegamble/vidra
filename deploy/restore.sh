@@ -88,7 +88,12 @@ while [ $# -gt 0 ]; do
     --yes|-y) FORCE=1 ;;
     --allow-schema-mismatch) ALLOW_SCHEMA_MISMATCH=1 ;;
     --require-media-consistent) REQUIRE_MEDIA_CONSISTENT=1 ;;
-    --ipfs-reference-archive) KUBO_ARCHIVE="${2:-}"; shift ;;
+    --ipfs-reference-archive)
+      # Without this check a trailing flag made the loop's `shift` fail, and
+      # errexit ended the run silently; `--ipfs-reference-archive --yes` took
+      # "--yes" as the archive.
+      case "${2:-}" in ''|-*) die "--ipfs-reference-archive needs a file: --ipfs-reference-archive backups/vidra-ipfs-reference-<stamp>.tar.gz" ;; esac
+      KUBO_ARCHIVE="$2"; shift ;;
     -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
     -*) die "unknown option: $1" ;;
     *)  DUMP="$1" ;;
@@ -698,12 +703,16 @@ esac
 # --- reference IPFS node repo ------------------------------------------------
 # The node is stopped and its volume REPLACED by the archive, through a
 # throwaway container of the node's own image (create makes the container and
-# volume on a new host). A failure warns and leaves the node stopped: the site
-# must still come up.
+# volume on a new host). Every step here is guarded, the stop included: this
+# runs AFTER the database was reloaded, so a bare failing call would end the
+# run under errexit with the site never started. A failure warns and the site
+# still comes up.
 if [ "$KUBO_RESTORE" -eq 1 ]; then
   log "restoring the reference IPFS node repo from $(basename "$KUBO_ARCHIVE")"
-  "${COMPOSE[@]}" stop ipfs-reference-kubo
-  if "${COMPOSE[@]}" create ipfs-reference-kubo \
+  if ! "${COMPOSE[@]}" stop ipfs-reference-kubo; then
+    KUBO_RESTORE=0
+    printf '[restore] WARNING: could not stop ipfs-reference-kubo (output above), so its repo was NOT replaced: the node keeps the volume it had. The site is started regardless. Do NOT re-run this script for it (that restores the database again); follow "Restoring the reference IPFS node" in deploy/README.md with %s.\n' "$KUBO_ARCHIVE" >&2
+  elif "${COMPOSE[@]}" create ipfs-reference-kubo \
     && KUBO_CID="$("${COMPOSE[@]}" ps -a -q ipfs-reference-kubo)" && [ -n "$KUBO_CID" ] \
     && KUBO_IMAGE="$(docker inspect -f '{{.Image}}' "$KUBO_CID")" \
     && docker run --rm -i --network none --user 1000:100 --volumes-from "$KUBO_CID" \
