@@ -16,6 +16,9 @@
 #                                          stored repo-relative so recovery is
 #                                          `tar -xzf … -C /opt/vidra`.
 #
+# plus, only with IPFS_REFERENCE_ENABLED=true, a THIRD file: the reference IPFS
+# node's repo, backups/vidra-ipfs-reference-<stamp>.tar.gz (see its block below).
+#
 # ONE dump covers BOTH services: vidra-search shares the core database and lives
 # in its own `search` schema, so a database-wide pg_dump already contains it.
 # Redis is deliberately NOT backed up — it holds only cache, rate-limit counters
@@ -174,11 +177,26 @@ hc_ping() {
 # Written as an explicit `if` rather than `[ ... ] && hc_ping /fail`: a
 # short-circuited AND-list is itself a failing command, and how `set -e` treats
 # that inside a trap body varies between shell versions.
-# shellcheck disable=SC2154  # rc IS assigned — by the first statement of this very trap body.
 # The same trap removes the off-site ciphertext staging dir (ENC_DIR, set below
 # only when BACKUP_AGE_RECIPIENTS is in use): a failed upload must not leave
 # stray copies of every backup behind in BACKUP_DIR.
-trap 'rc=$?; [ -z "${ENC_DIR:-}" ] || rm -rf "$ENC_DIR"; if [ "$rc" -ne 0 ]; then hc_ping /fail; fi; exit "$rc"' EXIT
+#
+# It also unpauses the reference IPFS node (KUBO_PAUSED, set only while its
+# repo is being archived): a paused node freezes every /ipfs/* response, so no
+# exit path may leave it paused; nor may a half-written copy of its key
+# (KUBO_TMP) outlive the run. The signal traps route SIGINT/SIGTERM/SIGHUP
+# through this EXIT trap, which bash otherwise skips when a signal kills it.
+kubo_unpause() {
+  [ -n "${KUBO_PAUSED:-}" ] || return 0
+  local cid="$KUBO_PAUSED"
+  KUBO_PAUSED=""
+  docker unpause "$cid" >/dev/null && return 0
+  printf '[backup] ERROR: could not unpause ipfs-reference-kubo (%s); /ipfs/* is frozen until you run: docker unpause %s\n' "$cid" "$cid" >&2
+  return 1
+}
+# shellcheck disable=SC2154  # rc IS assigned — by the first statement of this very trap body.
+trap 'rc=$?; kubo_unpause || rc=1; [ -z "${KUBO_TMP:-}" ] || rm -f "$KUBO_TMP"; [ -z "${ENC_DIR:-}" ] || rm -rf "$ENC_DIR"; if [ "$rc" -ne 0 ]; then hc_ping /fail; fi; exit "$rc"' EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
 hc_ping /start
 
@@ -295,6 +313,53 @@ else
   log "wrote $CONFIG_OUT ($(du -h "$CONFIG_OUT" | cut -f1)): ${CONFIG_MEMBERS[*]}"
 fi
 
+# --- reference IPFS node repo (IPFS_REFERENCE_ENABLED=true only) ---------------
+# The ipfs_reference_repo volume holds the node's config, which carries its
+# PRIVATE identity key, and its datastore (pins and block references). Lose it
+# and the node comes back as a different peer with nothing pinned. Archived
+# with the node PAUSED, so the datastore is captured at one instant instead of
+# mid-write; /ipfs/* responses stall for the few seconds that takes, and
+# kubo_unpause (also in the EXIT trap) ends the pause on every path.
+#
+# Read through a throwaway container of the node's own image, which is
+# already on the host: `docker exec` refuses a paused container. A failure
+# here is recorded and raised after retention, like NO_OFFSITE_FAIL: it must
+# not cost the database dump its off-site copy.
+KUBO_OUT=""
+KUBO_FAIL=""
+if is_true "$(env_get IPFS_REFERENCE_ENABLED false)"; then
+  KUBO_CID="$("${COMPOSE[@]}" ps -q ipfs-reference-kubo || true)"
+  KUBO_TMP="$BACKUP_DIR/vidra-ipfs-reference-${STAMP}.tar.gz.part"
+  if [ -z "$KUBO_CID" ]; then
+    KUBO_FAIL="IPFS_REFERENCE_ENABLED=true but ipfs-reference-kubo is not running, so its repo (the node identity and pins) was NOT backed up. Start it (./deploy/deploy.sh) and re-run."
+  elif ! KUBO_IMAGE="$(docker inspect -f '{{.Image}}' "$KUBO_CID")"; then
+    KUBO_FAIL="could not inspect ipfs-reference-kubo; its repo was NOT backed up."
+  else
+    log "pausing ipfs-reference-kubo ${KUBO_CID:0:12} to archive its repo"
+    # Set BEFORE the pause, so a signal that lands right after it still unpauses.
+    KUBO_PAUSED="$KUBO_CID"
+    if ! docker pause "$KUBO_CID" >/dev/null; then
+      KUBO_PAUSED=""
+      KUBO_FAIL="could not pause ipfs-reference-kubo; its repo was NOT backed up."
+    elif ! docker run --rm --network none --user 1000:100 --volumes-from "${KUBO_CID}:ro" \
+        --entrypoint tar "$KUBO_IMAGE" -C /data -cf - ipfs | gzip -c > "$KUBO_TMP"; then
+      KUBO_FAIL="archiving the ipfs-reference-kubo repo failed (output above); it was NOT backed up."
+    fi
+    kubo_unpause || KUBO_FAIL="${KUBO_FAIL:-the repo was archived but} ipfs-reference-kubo could not be unpaused (see above)."
+    if [ -z "$KUBO_FAIL" ]; then
+      # Without config (the identity) the archive cannot bring the node back.
+      if KUBO_MEMBERS="$(tar -tzf "$KUBO_TMP")" && grep -qx 'ipfs/config' <<<"$KUBO_MEMBERS"; then
+        KUBO_OUT="${KUBO_TMP%.part}"
+        mv "$KUBO_TMP" "$KUBO_OUT"
+        log "wrote $KUBO_OUT ($(du -h "$KUBO_OUT" | cut -f1)): holds the node's private identity key"
+      else
+        KUBO_FAIL="the ipfs-reference-kubo archive is unreadable or has no ipfs/config; NOT keeping it."
+      fi
+    fi
+  fi
+  rm -f "$KUBO_TMP"
+fi
+
 # --- optional off-site copy ----------------------------------------------------
 # A dump that only exists on the droplet dies with the droplet. Put it in a
 # DIFFERENT region from the media Space so one regional incident cannot take both.
@@ -307,6 +372,7 @@ OFFSITE=("$OUT")
 if [ -n "$CONFIG_OUT" ]; then
   OFFSITE+=("$CONFIG_OUT")
 fi
+OFFSITE_ENCRYPTED=""
 
 # Client-side encryption (optional): the config archive carries JWT_SECRET,
 # every KEK and the DB/S3 passwords, and the dump carries every account. Sent in
@@ -365,14 +431,23 @@ if [ -n "${BACKUP_RCLONE_REMOTE:-}${BACKUP_S3_URI:-}" ]; then
     # Hidden dir inside BACKUP_DIR (0700, umask 077) so ciphertext never lands
     # somewhere world-listable, and so prune_generation's globs never match it.
     ENC_DIR="$(mktemp -d "$BACKUP_DIR/.offsite-age.XXXXXX")"
+    OFFSITE_ENCRYPTED=1
   elif [ -n "${BACKUP_RCLONE_REMOTE:-}" ] && rclone_remote_is_crypt; then
     log "off-site target is rclone crypt remote '${BACKUP_RCLONE_REMOTE%%:*}' — rclone encrypts before upload"
+    OFFSITE_ENCRYPTED=1
   elif is_true "$BACKUP_OFFSITE_PLAINTEXT" || [ -z "$CONFIG_OUT" ]; then
     log "WARNING: off-site copies are PLAINTEXT and contain every secret (JWT_SECRET, all KEKs, DB/S3 passwords). Set BACKUP_AGE_RECIPIENTS=<age1… public key> to encrypt them before upload, or use an rclone crypt remote."
   else
     OFFSITE_REFUSED=1
     OFFSITE=("$OUT")
     log "REFUSING to upload $(basename "$CONFIG_OUT") off-site: it holds JWT_SECRET and every KEK, and this target would store it PLAINTEXT. The database dump is still uploaded; this run will exit non-zero. Pick ONE: (1) BACKUP_AGE_RECIPIENTS=<age1… public key> to encrypt before upload; (2) point BACKUP_RCLONE_REMOTE at an rclone remote of type = crypt; (3) set BACKUP_OFFSITE_PLAINTEXT=true in $ENV_FILE to accept plaintext."
+  fi
+  # The node archive holds a private key that BACKUP_OFFSITE_PLAINTEXT was
+  # never asked about, so it goes off-site encrypted or not at all.
+  if [ -n "$KUBO_OUT" ] && [ -n "$OFFSITE_ENCRYPTED" ]; then
+    OFFSITE+=("$KUBO_OUT")
+  elif [ -n "$KUBO_OUT" ]; then
+    KUBO_FAIL="$(basename "$KUBO_OUT") holds the reference node's private identity key and was NOT uploaded: it goes off-site only encrypted (BACKUP_OFFSITE_PLAINTEXT does not cover it). Set BACKUP_AGE_RECIPIENTS=<age1… public key> or use an rclone remote of type = crypt. The local copy is kept."
   fi
 fi
 
@@ -502,6 +577,7 @@ prune_generation() {
 log "pruning: keeping ${KEEP_DAILY} daily + ${KEEP_WEEKLY} weekly"
 prune_generation "database dumps"   7  "$BACKUP_DIR"/vidra-*.dump.gz
 prune_generation "config archives" 14  "$BACKUP_DIR"/vidra-config-*.tar.gz
+prune_generation "reference node archives" 22 "$BACKUP_DIR"/vidra-ipfs-reference-*.tar.gz
 
 # --- refused config upload ------------------------------------------------------
 # Fail AFTER retention and BEFORE the success marker. A refused run is treated
@@ -513,6 +589,9 @@ prune_generation "config archives" 14  "$BACKUP_DIR"/vidra-config-*.tar.gz
 # missed.
 if [ -n "$NO_OFFSITE_FAIL" ]; then
   die "$NO_OFFSITE_FAIL"
+fi
+if [ -n "$KUBO_FAIL" ]; then
+  die "ipfs-reference: $KUBO_FAIL The database dump and config archive were written. last_success not updated."
 fi
 if [ -n "$OFFSITE_REFUSED" ]; then
   die "local backup written ($(basename "$OUT"), $(basename "$CONFIG_OUT")); off-site got the dump but NOT the config archive (plaintext refused, see above) — last_success not updated"
