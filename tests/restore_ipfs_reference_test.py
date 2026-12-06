@@ -47,7 +47,7 @@ class RestoreIpfsReferenceTest(restore_media_test.RestoreMediaTest):
         import subprocess
         return subprocess.run(['bash', 'deploy/restore.sh', '--yes', *(args or (str(self.dump),))],
                               cwd=self.root, env={**self.env, 'VERIFY_EXIT': '0', **env},
-                              capture_output=True, text=True, timeout=15)
+                              capture_output=True, text=True, timeout=restore_media_test.RUN_TIMEOUT)
 
     def node_steps(self):
         steps = []
@@ -102,6 +102,110 @@ class RestoreIpfsReferenceTest(restore_media_test.RestoreMediaTest):
             self.assertEqual(run.returncode, 1, (args, run.stdout + run.stderr))
             self.assertIn('--ipfs-reference-archive needs', run.stderr, args)
             self.assertEqual(self.node_steps(), [], args)
+
+    def extract_script(self):
+        """The sh script restore.sh hands the throwaway container, with its
+        literal /data rebased onto a scratch directory so it can run here."""
+        extract = next(a for a in self.recorded() if a[0] == 'run')
+        script = extract[extract.index('-c') + 1]
+        data = self.root / 'data'
+        return script.replace('/data', str(data)), data / 'ipfs'
+
+    def run_extract(self, script, archive_bytes):
+        import subprocess
+        return subprocess.run(['sh', '-c', script], input=archive_bytes,
+                              capture_output=True, timeout=restore_media_test.RUN_TIMEOUT)
+
+    def test_the_volume_is_replaced_only_after_a_successful_extract(self):
+        """The volume used to be wiped BEFORE extraction: a failed extract left
+        it empty and the node started with a fresh identity, unannounced."""
+        archive = self.write_node_archive(members=('ipfs/config', 'ipfs/datastore/new.log'))
+        run = self.restore()
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        script, volume = self.extract_script()
+
+        # A truncated archive: the old repo stays, and no staging dir is left.
+        volume.mkdir(parents=True)
+        (volume / 'config').write_text('old identity')
+        (volume / 'datastore').mkdir()
+        (volume / 'datastore/old.log').write_text('old')
+        failed = self.run_extract(script, archive.read_bytes()[:40])
+        self.assertNotEqual(failed.returncode, 0, failed.stderr)
+        self.assertEqual((volume / 'config').read_text(), 'old identity')
+        self.assertTrue((volume / 'datastore/old.log').exists())
+        self.assertEqual(sorted(p.name for p in volume.iterdir()), ['config', 'datastore'])
+
+        # A good archive: the old repo is gone, the archive's is in place.
+        ok = self.run_extract(script, archive.read_bytes())
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual((volume / 'config').read_text(), '')
+        self.assertEqual(sorted(p.name for p in (volume / 'datastore').iterdir()), ['new.log'])
+        self.assertEqual(sorted(p.name for p in volume.iterdir()), ['config', 'datastore'])
+
+    def test_a_staging_dir_left_by_a_killed_restore_is_cleared(self):
+        self.write_node_archive()
+        run = self.restore()
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        script, volume = self.extract_script()
+        staging = [p for p in script.split() if '.vidra-restore' in p]
+        self.assertTrue(staging, script)
+        stale = volume / '.vidra-restore/ipfs/datastore'
+        stale.mkdir(parents=True)
+        (stale / 'stale.log').write_text('stale')
+        ok = self.run_extract(script, (self.root / 'backups/vidra-ipfs-reference-20261205T031500Z.tar.gz').read_bytes())
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(sorted(p.name for p in volume.iterdir()), ['config'])
+
+    def test_the_extract_script_names_no_variables(self):
+        """Its rm -rf runs as the volume's owner over the node's identity: a
+        variable that expanded empty or wrong would aim it elsewhere."""
+        self.write_node_archive()
+        self.restore()
+        extract = next(a for a in self.recorded() if a[0] == 'run')
+        self.assertNotIn('$', extract[extract.index('-c') + 1])
+
+    def test_an_archive_option_with_the_flag_off_warns(self):
+        archive = self.write_node_archive()
+        env_file = self.root / 'env/production.env'
+        env_file.write_text(env_file.read_text().replace('IPFS_REFERENCE_ENABLED=true', 'IPFS_REFERENCE_ENABLED=false'))
+        run = self.restore('--ipfs-reference-archive', str(archive), str(self.dump))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn('WARNING', run.stderr)
+        self.assertIn('--ipfs-reference-archive', run.stderr)
+        self.assertIn('IPFS_REFERENCE_ENABLED', run.stderr)
+        self.assertEqual(self.node_steps(), ['apps-up'])
+
+    def test_a_hand_named_archive_from_another_backup_warns_and_is_restored(self):
+        other = self.write_node_archive().rename(
+            self.root / 'backups/vidra-ipfs-reference-20261101T031500Z.tar.gz')
+        run = self.restore('--ipfs-reference-archive', str(other), str(self.dump))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn('20261101T031500Z', run.stderr)
+        self.assertIn('20261205T031500Z', run.stderr)
+        self.assertIn('ledger', run.stderr)
+        self.assertEqual(self.node_steps(), ['stop', 'create', 'ps', 'extract', 'apps-up', 'up'])
+
+    def test_a_hand_named_archive_with_an_unmatchable_name_warns(self):
+        paired = self.write_node_archive()
+        renamed_archive = self.root / 'node-repo.tar.gz'
+        renamed_dump = self.root / 'backups/before-upgrade.dump.gz'
+        renamed_dump.write_bytes(self.dump.read_bytes())
+        renamed_archive.write_bytes(paired.read_bytes())
+        for archive, dump in ((renamed_archive, self.dump), (paired, renamed_dump)):
+            with self.subTest(archive=archive.name, dump=dump.name):
+                self.calls.unlink(missing_ok=True)
+                run = self.restore('--ipfs-reference-archive', str(archive), str(dump))
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertIn('cannot be matched', run.stderr)
+                self.assertIn('ledger', run.stderr)
+                self.assertIn('extract', self.node_steps())
+
+    def test_a_hand_named_matching_archive_does_not_warn(self):
+        archive = self.write_node_archive()
+        run = self.restore('--ipfs-reference-archive', str(archive), str(self.dump))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertNotIn('ledger', run.stderr)
+        self.assertNotIn('cannot be matched', run.stderr)
 
     def test_with_the_flag_off_the_node_is_not_touched(self):
         self.write_node_archive()

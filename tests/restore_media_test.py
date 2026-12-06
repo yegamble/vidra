@@ -9,6 +9,13 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# A HANG guard, not a speed budget. One restore.sh run makes ~30 calls to the
+# python docker stub, each paying interpreter start-up: about 2s on an idle
+# machine, but well past the old 15s on a host at load average ~68 (other
+# agents' builds), which raised TimeoutExpired as test ERRORS that passed on
+# re-run. A real hang still fails, just later.
+RUN_TIMEOUT = 180
+
 
 class RestoreMediaTest(unittest.TestCase):
     def setUp(self):
@@ -54,7 +61,7 @@ else: raise SystemExit('unexpected docker invocation: '+repr(a))
         return subprocess.run(['bash', 'deploy/restore.sh', '--yes',
                                *(['--require-media-consistent'] if strict else []), 'synthetic.dump'],
                               cwd=self.root, env={**self.env, 'VERIFY_EXIT': str(exit_code), **env},
-                              capture_output=True, text=True, timeout=15)
+                              capture_output=True, text=True, timeout=RUN_TIMEOUT)
 
     def recorded(self):
         return [json.loads(s) for s in self.calls.read_text().splitlines()] if self.calls.exists() else []

@@ -2030,10 +2030,31 @@ the one named by `--ipfs-reference-archive`, just before start-up. A missing
 or unusable archive only warns. The node then keeps what its volume holds;
 on a new host it starts with a new identity and nothing pinned. Nothing
 re-adds pinned videos from the database today: the enroller meant to do it
-is not shipped yet. If the node step fails after the database is restored,
-do not re-run `restore.sh`. Repeat the step by hand instead:
+is not shipped yet. An archive named by hand whose timestamp is not the
+dump's (or cannot be read from either name) is restored with a warning: the
+database's pin ledger and the node's pins may then disagree. Passing
+`--ipfs-reference-archive` with `IPFS_REFERENCE_ENABLED` off warns that
+nothing was restored.
+
+The archive is extracted into `.vidra-restore/` inside the volume and swapped
+in only when that succeeds, so a truncated or unreadable archive leaves the
+old repo in place instead of an empty volume (which would start the node with
+a fresh identity). If the node step fails after the database is restored, do
+not re-run `restore.sh`. Repeat the step by hand instead:
 `./deploy/compose.sh stop ipfs-reference-kubo`, then
-`docker run --rm -i --network none --user 1000:100 --volumes-from <kubo container> --entrypoint sh <its image> -c 'find /data/ipfs -mindepth 1 -maxdepth 1 -exec rm -rf {} + && tar -xzf - -C /data' < <archive>`,
+
+```
+docker run --rm -i --network none --user 1000:100 --volumes-from <kubo container> \
+  --entrypoint sh <its image> -c 'set -e
+trap "rm -rf /data/ipfs/.vidra-restore" EXIT
+rm -rf /data/ipfs/.vidra-restore
+mkdir /data/ipfs/.vidra-restore
+tar -xzf - -C /data/ipfs/.vidra-restore
+test -f /data/ipfs/.vidra-restore/ipfs/config
+find /data/ipfs -mindepth 1 -maxdepth 1 ! -name .vidra-restore -exec rm -rf {} +
+find /data/ipfs/.vidra-restore/ipfs -mindepth 1 -maxdepth 1 -exec mv {} /data/ipfs/ ";"' < <archive>
+```
+
 then `./deploy/compose.sh up -d --no-build ipfs-reference-kubo`.
 A restored archive's node config is trusted as it stands (the node runs
 whatever its `config` says), so only restore archives you made yourself.
