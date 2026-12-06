@@ -23,6 +23,11 @@ class RestoreIpfsReferenceTest(restore_media_test.RestoreMediaTest):
         self.dump.parent.mkdir()
         self.dump.write_bytes(gzip.compress((self.root / 'synthetic.dump').read_bytes()))
         stub = (self.root / 'bin/docker').read_text().replace(
+            "elif a[0]=='compose' and ('stop' in a",
+            "elif a[0]=='compose' and 'stop' in a and 'ipfs-reference-kubo' in a"
+            " and os.environ.get('KUBO_STOP_EXIT'):\n"
+            " sys.exit(int(os.environ['KUBO_STOP_EXIT']))\n"
+            "elif a[0]=='compose' and ('stop' in a", 1).replace(
             "else: raise SystemExit",
             "elif a[0] in ('inspect','run') or 'ipfs-reference-kubo' in a:\n"
             " print('sha256:kubo-image' if a[0]=='inspect' else 'test-kubo')\n"
@@ -38,10 +43,10 @@ class RestoreIpfsReferenceTest(restore_media_test.RestoreMediaTest):
                 t.addfile(info, io.BytesIO(b''))
         return path
 
-    def restore(self):
+    def restore(self, *args, **env):
         import subprocess
-        return subprocess.run(['bash', 'deploy/restore.sh', '--yes', str(self.dump)],
-                              cwd=self.root, env={**self.env, 'VERIFY_EXIT': '0'},
+        return subprocess.run(['bash', 'deploy/restore.sh', '--yes', *(args or (str(self.dump),))],
+                              cwd=self.root, env={**self.env, 'VERIFY_EXIT': '0', **env},
                               capture_output=True, text=True, timeout=15)
 
     def node_steps(self):
@@ -79,6 +84,24 @@ class RestoreIpfsReferenceTest(restore_media_test.RestoreMediaTest):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn('ipfs/config', run.stderr)
         self.assertEqual(self.node_steps(), ['apps-up'])
+
+    def test_a_failing_node_stop_warns_and_the_site_still_starts(self):
+        """The stop runs AFTER the database was reloaded: under errexit a bare
+        failing call would end the restore there, with the site never started."""
+        self.write_node_archive()
+        run = self.restore(KUBO_STOP_EXIT='1')
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn('could not stop ipfs-reference-kubo', run.stderr)
+        self.assertEqual(self.node_steps(), ['stop', 'apps-up'])
+        self.assertIn('restore complete', run.stdout)
+
+    def test_the_archive_option_without_a_value_dies_with_a_message(self):
+        for args in ((str(self.dump), '--ipfs-reference-archive'),
+                     ('--ipfs-reference-archive', '--yes', str(self.dump))):
+            run = self.restore(*args)
+            self.assertEqual(run.returncode, 1, (args, run.stdout + run.stderr))
+            self.assertIn('--ipfs-reference-archive needs', run.stderr, args)
+            self.assertEqual(self.node_steps(), [], args)
 
     def test_with_the_flag_off_the_node_is_not_touched(self):
         self.write_node_archive()

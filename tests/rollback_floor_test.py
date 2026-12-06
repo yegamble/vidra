@@ -383,8 +383,8 @@ compose() {
 
 class RollbackIpfsReferenceFloorTests(unittest.TestCase):
     """A finding may only stop what it predicts: the floor matters only on an
-    instance that turned the reference profile on, and it is a warning with an
-    explicit override, not a hard refusal."""
+    instance that turned the reference profile on, and there it is a refusal
+    that an explicit override lifts."""
 
     def gate(self, enabled='true', core='v0.7.40', floor='v0.8.0', allow='0'):
         script = ('set -euo pipefail\n'
@@ -425,6 +425,23 @@ class RollbackIpfsReferenceFloorTests(unittest.TestCase):
             code, out = self.gate(core=core)
             self.assertEqual(code, 0, (core, out))
             self.assertNotIn('WARNING', out)
+
+    def test_a_non_semver_core_is_reported_as_uncheckable_not_as_older(self):
+        """semver_ge returns 2 for a tag it cannot parse; that is not "older"."""
+        for core in ('latest', 'v0.8', 'main-abc123'):
+            code, out = self.gate(core=core)
+            self.assertNotEqual(code, 0, (core, out))
+            self.assertNotIn('reached', out)
+            self.assertIn('not a vMAJOR.MINOR.PATCH tag', out, core)
+            self.assertNotIn('is older than', out, core)
+            self.assertIn('--allow-ipfs-reference-below-floor', out, core)
+
+    def test_the_override_also_covers_an_uncheckable_core(self):
+        code, out = self.gate(core='latest', allow='1')
+        self.assertEqual(code, 0, out)
+        self.assertIn('WARNING', out)
+        self.assertIn('could not be checked', out)
+        self.assertIn('reached', out)
 
     def test_core_not_rolled_back_is_not_checked(self):
         code, out = self.gate(core='')
