@@ -1813,7 +1813,11 @@ With `IPFS_REFERENCE_ENABLED=true`, `backup.sh` writes a third file,
 `backups/vidra-ipfs-reference-<UTC>.tar.gz`: the node's `ipfs_reference_repo`
 volume (its config, which holds the node's **private identity key**, plus its
 datastore). The node is paused while the archive is taken, so `/ipfs/*`
-responses stall for that long; every exit path, including a signal, unpauses it.
+responses stall for that long, at most `BACKUP_IPFS_REFERENCE_TIMEOUT` seconds
+(default 600; a copy still running then is abandoned and fails the run). A
+normal exit, a failure and SIGHUP/SIGINT/SIGTERM all unpause it; SIGKILL (or
+the host losing power) cannot be caught and leaves it paused, so the next run
+unpauses a node it finds paused before taking its own archive.
 A node that is not running, or an archive that fails, still keeps the dump and
 config archive but fails the run (no `last_success`, `/fail` ping). Retention
 is the same 14 daily + 8 weekly.

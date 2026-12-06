@@ -184,8 +184,20 @@ hc_ping() {
 # It also unpauses the reference IPFS node (KUBO_PAUSED, set only while its
 # repo is being archived): a paused node freezes every /ipfs/* response, so no
 # exit path may leave it paused; nor may a half-written copy of its key
-# (KUBO_TMP) outlive the run. The signal traps route SIGINT/SIGTERM/SIGHUP
-# through this EXIT trap, which bash otherwise skips when a signal kills it.
+# (KUBO_TMP) outlive the run.
+#
+# The signal traps below are what make a signalled run REPORT failure. Without
+# them bash does still run this EXIT trap when SIGHUP/SIGINT/SIGTERM kills it,
+# but `$?` there is a stale 0 from the last command, so the run skipped the
+# /fail ping and exited 0. With them, `exit 129/130/143` hands the trap a
+# failing status, so a signalled run pings /fail and exits 128+N on every
+# instance, IPFS reference profile on or off. SIGKILL cannot be trapped at all:
+# a node paused when one lands stays paused, which is why the archive step
+# below first unpauses a node an earlier run left paused.
+#
+# The trap body ignores further HUP/INT/TERM straight after reading `$?` (any
+# earlier statement would overwrite it), so a second Ctrl-C or a systemd stop
+# repeated while cleanup runs cannot cut the unpause short.
 kubo_unpause() {
   [ -n "${KUBO_PAUSED:-}" ] || return 0
   local cid="$KUBO_PAUSED"
@@ -195,7 +207,7 @@ kubo_unpause() {
   return 1
 }
 # shellcheck disable=SC2154  # rc IS assigned — by the first statement of this very trap body.
-trap 'rc=$?; kubo_unpause || rc=1; [ -z "${KUBO_TMP:-}" ] || rm -f "$KUBO_TMP"; [ -z "${ENC_DIR:-}" ] || rm -rf "$ENC_DIR"; if [ "$rc" -ne 0 ]; then hc_ping /fail; fi; exit "$rc"' EXIT
+trap 'rc=$?; trap "" HUP INT TERM; kubo_unpause || rc=1; [ -z "${KUBO_TMP:-}" ] || rm -f "$KUBO_TMP"; [ -z "${ENC_DIR:-}" ] || rm -rf "$ENC_DIR"; if [ "$rc" -ne 0 ]; then hc_ping /fail; fi; exit "$rc"' EXIT
 trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
 hc_ping /start
@@ -325,25 +337,55 @@ fi
 # already on the host: `docker exec` refuses a paused container. A failure
 # here is recorded and raised after retention, like NO_OFFSITE_FAIL: it must
 # not cost the database dump its off-site copy.
+#
+# The copy is bounded by BACKUP_IPFS_REFERENCE_TIMEOUT seconds (default 600),
+# because every second it runs is a second /ipfs/* is frozen: a hung volume or
+# a stuck daemon must not hold the node paused until someone notices. A
+# timeout is an ordinary copy failure: unpause, discard the partial archive,
+# fail the run. `--foreground` keeps the docker client in this script's
+# process group, so a signal sent to the run still reaches it; the daemon
+# removes the --rm container once its client is gone.
 KUBO_OUT=""
 KUBO_FAIL=""
 if is_true "$(env_get IPFS_REFERENCE_ENABLED false)"; then
+  KUBO_TIMEOUT="${BACKUP_IPFS_REFERENCE_TIMEOUT-$(env_get BACKUP_IPFS_REFERENCE_TIMEOUT 600)}"
   KUBO_CID="$("${COMPOSE[@]}" ps -q ipfs-reference-kubo || true)"
   KUBO_TMP="$BACKUP_DIR/vidra-ipfs-reference-${STAMP}.tar.gz.part"
-  if [ -z "$KUBO_CID" ]; then
+  KUBO_STATE=""
+  if ! [[ "$KUBO_TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then
+    KUBO_FAIL="BACKUP_IPFS_REFERENCE_TIMEOUT='$KUBO_TIMEOUT' is not a whole number of seconds; the node was not paused and its repo was NOT backed up."
+  elif [ -z "$KUBO_CID" ]; then
     KUBO_FAIL="IPFS_REFERENCE_ENABLED=true but ipfs-reference-kubo is not running, so its repo (the node identity and pins) was NOT backed up. Start it (./deploy/deploy.sh) and re-run."
-  elif ! KUBO_IMAGE="$(docker inspect -f '{{.Image}}' "$KUBO_CID")"; then
+  elif ! KUBO_STATE="$(docker inspect -f '{{.Image}} {{.State.Paused}}' "$KUBO_CID")"; then
     KUBO_FAIL="could not inspect ipfs-reference-kubo; its repo was NOT backed up."
-  else
-    log "pausing ipfs-reference-kubo ${KUBO_CID:0:12} to archive its repo"
+  fi
+  KUBO_IMAGE="${KUBO_STATE%% *}"
+  # A run killed by SIGKILL (which no trap sees) while the node was paused
+  # leaves it paused. `docker pause` on a paused container fails, so without
+  # this every later run would fail the same way and /ipfs/* would stay frozen.
+  if [ -z "$KUBO_FAIL" ] && [ "${KUBO_STATE##* }" = "true" ]; then
+    log "ipfs-reference-kubo ${KUBO_CID:0:12} was left paused by an earlier run; unpausing it"
+    docker unpause "$KUBO_CID" >/dev/null \
+      || KUBO_FAIL="ipfs-reference-kubo was left paused by an earlier run and could not be unpaused; /ipfs/* is frozen until you run: docker unpause $KUBO_CID"
+  fi
+  if [ -z "$KUBO_FAIL" ]; then
+    log "pausing ipfs-reference-kubo ${KUBO_CID:0:12} to archive its repo (at most ${KUBO_TIMEOUT}s)"
     # Set BEFORE the pause, so a signal that lands right after it still unpauses.
     KUBO_PAUSED="$KUBO_CID"
+    kubo_rc=0
     if ! docker pause "$KUBO_CID" >/dev/null; then
       KUBO_PAUSED=""
       KUBO_FAIL="could not pause ipfs-reference-kubo; its repo was NOT backed up."
-    elif ! docker run --rm --network none --user 1000:100 --volumes-from "${KUBO_CID}:ro" \
-        --entrypoint tar "$KUBO_IMAGE" -C /data -cf - ipfs | gzip -c > "$KUBO_TMP"; then
-      KUBO_FAIL="archiving the ipfs-reference-kubo repo failed (output above); it was NOT backed up."
+    else
+      timeout --foreground -k 10 "$KUBO_TIMEOUT" \
+        docker run --rm --network none --user 1000:100 --volumes-from "${KUBO_CID}:ro" \
+        --entrypoint tar "$KUBO_IMAGE" -C /data -cf - ipfs | gzip -c > "$KUBO_TMP" || kubo_rc=$?
+      # 124 is timeout(1)'s own "the deadline passed" status.
+      if [ "$kubo_rc" -eq 124 ]; then
+        KUBO_FAIL="archiving the ipfs-reference-kubo repo timed out after ${KUBO_TIMEOUT}s (BACKUP_IPFS_REFERENCE_TIMEOUT); it was NOT backed up."
+      elif [ "$kubo_rc" -ne 0 ]; then
+        KUBO_FAIL="archiving the ipfs-reference-kubo repo failed (exit $kubo_rc, output above); it was NOT backed up."
+      fi
     fi
     kubo_unpause || KUBO_FAIL="${KUBO_FAIL:-the repo was archived but} ipfs-reference-kubo could not be unpaused (see above)."
     if [ -z "$KUBO_FAIL" ]; then
