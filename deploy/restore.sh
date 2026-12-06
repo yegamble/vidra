@@ -729,26 +729,61 @@ esac
 # run under errexit with the site never started. A failure warns and the site
 # still comes up.
 #
-# The archive is extracted into a staging directory INSIDE the volume and
-# swapped in only once that succeeded: wiping first meant a truncated or
-# unreadable archive left the volume empty, and the node then started with a
-# fresh identity and no pins, with nothing but a tar error to say so. Now a
-# failed extract leaves the old repo exactly as it was. Staging lives in the
-# volume (not /tmp in the container) so the swap is a rename on one
-# filesystem, not a second full copy; a staging dir left by a killed restore
-# is cleared first, and the EXIT trap clears it on every path.
+# The archive is extracted into a staging directory INSIDE the volume (so
+# every move below is a rename on one filesystem, never a second full copy)
+# and checked for ipfs/config before anything in the live repo is touched:
+# wiping first meant a truncated archive left the volume empty and the node
+# started with a fresh identity, with only a tar error to say so.
+#
+# The swap then RENAMES, never deletes, until the new repo is verified in
+# place, so whatever stops it — an error, a signal, SIGKILL, the container
+# being killed — one complete repo is always on the volume (a power cut is
+# not covered: nothing here fsyncs the renames):
+#   1. move the old entries aside into .vidra-old (staging holds the whole
+#      new repo throughout);
+#   2. rename staging to .vidra-new, marking that step 1 completed, then move
+#      the new entries in (.vidra-old holds the whole old repo throughout);
+#   3. verify .vidra-new emptied and config is in place; only then remove
+#      .vidra-old.
+# Every move is checked AFTERWARDS, because `find -exec mv {} … ";"` exits 0
+# even when mv fails: the leftover check after step 1 and the rmdir after
+# step 2 are what turn a partial move into a failure. The EXIT trap removes
+# staging only until step 1 starts (it is the new repo's only copy after
+# that); a trap does not run on SIGKILL, which is why correctness rests on the
+# ordering, not on the trap. Which .vidra-* dirs are left says exactly where a
+# swap stopped, and the next run REFUSES to start while .vidra-old or
+# .vidra-new exists rather than guess; deploy/README.md ("Restoring the
+# reference IPFS node") gives the commands for each case.
 #
 # Every path in the script is a literal: its rm -rf runs over the node's
 # identity, and a variable that expanded empty or wrong would aim it
 # elsewhere. Single quotes keep this shell from expanding anything in it.
+# tests/restore_ipfs_reference_test.py asserts deploy/README.md carries this
+# exact text as the hand-repair command.
 KUBO_EXTRACT='set -e
+if [ -e /data/ipfs/.vidra-old ] || [ -e /data/ipfs/.vidra-new ]; then
+  echo "refusing: /data/ipfs/.vidra-old or /data/ipfs/.vidra-new exists, so an earlier restore stopped mid-swap and one of them may hold the only complete repo. Nothing was changed. Follow Restoring the reference IPFS node in deploy/README.md." >&2
+  exit 1
+fi
 trap "rm -rf /data/ipfs/.vidra-restore" EXIT
 rm -rf /data/ipfs/.vidra-restore
 mkdir /data/ipfs/.vidra-restore
 tar -xzf - -C /data/ipfs/.vidra-restore
 test -f /data/ipfs/.vidra-restore/ipfs/config
-find /data/ipfs -mindepth 1 -maxdepth 1 ! -name .vidra-restore -exec rm -rf {} +
-find /data/ipfs/.vidra-restore/ipfs -mindepth 1 -maxdepth 1 -exec mv {} /data/ipfs/ ";"'
+trap - EXIT
+mkdir /data/ipfs/.vidra-old
+find /data/ipfs -mindepth 1 -maxdepth 1 ! -name ".vidra-*" -exec mv {} /data/ipfs/.vidra-old/ ";"
+if find /data/ipfs -mindepth 1 -maxdepth 1 ! -name ".vidra-*" | grep -q .; then
+  echo "could not move the old repo aside; the new one is intact in /data/ipfs/.vidra-restore/ipfs. See deploy/README.md." >&2
+  exit 1
+fi
+mv /data/ipfs/.vidra-restore /data/ipfs/.vidra-new
+find /data/ipfs/.vidra-new/ipfs -mindepth 1 -maxdepth 1 -exec mv {} /data/ipfs/ ";"
+if ! rmdir /data/ipfs/.vidra-new/ipfs /data/ipfs/.vidra-new || ! test -f /data/ipfs/config; then
+  echo "could not move the new repo into place; the old one is intact in /data/ipfs/.vidra-old. See deploy/README.md." >&2
+  exit 1
+fi
+rm -rf /data/ipfs/.vidra-old'
 if [ "$KUBO_RESTORE" -eq 1 ]; then
   log "restoring the reference IPFS node repo from $(basename "$KUBO_ARCHIVE")"
   if ! "${COMPOSE[@]}" stop ipfs-reference-kubo; then
@@ -762,7 +797,7 @@ if [ "$KUBO_RESTORE" -eq 1 ]; then
     log "reference node repo restored"
   else
     KUBO_RESTORE=0
-    printf '[restore] WARNING: restoring the reference node repo FAILED (output above); ipfs-reference-kubo stays stopped. A failed extract leaves its volume as it was; only a failure during the final swap can leave it partly replaced. Do NOT re-run this script for it (that restores the database again); follow "Restoring the reference IPFS node" in deploy/README.md with %s.\n' "$KUBO_ARCHIVE" >&2
+    printf '[restore] WARNING: restoring the reference node repo FAILED (output above); ipfs-reference-kubo stays stopped. A failed extract or check leaves its volume as it was; a failure during the swap leaves one complete repo in it plus .vidra-* dirs that say where it stopped. Do NOT re-run this script for it (that restores the database again); follow "Restoring the reference IPFS node" in deploy/README.md with %s.\n' "$KUBO_ARCHIVE" >&2
   fi
 fi
 

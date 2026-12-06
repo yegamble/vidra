@@ -360,8 +360,17 @@ fi
 # it would sit in backups/ indefinitely and travel with every copy of the
 # directory. Every leftover is removed here, before this run writes its own,
 # whatever the flag says now — an operator who turned the profile off after
-# such a run still has the key on disk. It cannot be another live run's file:
-# vidra_maintenance_lock above serialises backup runs.
+# such a run still has the key on disk.
+#
+# Another LIVE run's file is ruled out only in the default layout:
+# vidra_maintenance_lock serialises runs through the lock under this tree's
+# backups/, so it does not cover a BACKUP_DIR shared by two trees, nor a tree
+# too old to carry the lock helper. There, a concurrent run can lose its
+# .part to this line. That run then fails LOUDLY — its archive check finds no
+# file, so it reports the node archive as NOT backed up and withholds
+# last_success — and its database dump is untouched. Deliberately not
+# narrowed to "older than the copy timeout": a concurrent run's timeout is not
+# knowable from here, and the key lying on disk is the worse failure.
 rm -f -- "$BACKUP_DIR"/vidra-ipfs-reference-*.tar.gz.part
 KUBO_OUT=""
 KUBO_FAIL=""
