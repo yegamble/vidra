@@ -174,7 +174,10 @@ SHA-256 of video id, master key, relative path and size, and its comment takes a
 narrower view of "frozen" than this list: the enroller records each oid in the
 ledger and the origin never recomputes it, so a changed derivation would affect
 only later enrolments. This list is the ruling and is left as ruled; the
-difference is noted, not resolved, here.
+difference is noted, not resolved, here. The derivation also carries no content
+hash. That is not ruling 10 and not an owner ruling: `params.go` records it as
+an architect ruling of 2026-12-05 (core stores no SHA-256 for HLS objects, and
+hashing them first would double enrolment egress).
 
 ### 0.6 What is built, and how far — the rest of this document is stale on it
 
@@ -189,7 +192,9 @@ section is merged and unreleased**: the newest tag in each repo is v0.7.44,
 and no commit cited below is contained in it. (The exceptions are older and
 named where they appear: migration 0194, the eligibility view, ships in
 vidra-core v0.7.44, and the one-video tooling predates this slice.)
-**Nothing here is deployed.** Apart from one CI check — vidra-core's `TestIntegrationReferencePinEquality`,
+**Nothing in this slice is deployed**; whether a given instance runs v0.7.44,
+and so already has migration 0194, is that instance's record, not this
+document's. Apart from one CI check — vidra-core's `TestIntegrationReferencePinEquality`,
 which adds a fixed tree with the frozen parameters to a throwaway Kubo container
 in core's `ipfs-integration` lane and compares the root — none of it has run
 against a real Kubo node in the `ipfs-reference` profile, a real bucket, or a
@@ -258,7 +263,8 @@ on top of 0194's eligibility view, and two subcommands of the api binary):
   profile's node is empty and nothing is ever enrolled on a Compose deployment.
 - **No creator-facing disclosure** (0.3). Core publishes
   `reference_enrolment` and `holdback_days`; vidra-user reads
-  `reference_enrolment` only to decide whether to offer the IPFS choice.
+  `reference_enrolment` to decide whether to offer the viewer the IPFS choice
+  and in the admin settings form, and nowhere a creator sees.
 - **No swarm switch.** 0.4 rules swarm announcement an operator switch, default
   off; the profile's init script empties the swarm addresses unconditionally,
   so today there is no way to turn it on.
@@ -271,7 +277,7 @@ on top of 0194's eligibility view, and two subcommands of the api binary):
   counted as a viewer read — throughput-limited, never capped daily — and only
   reads of *enrolling* rows count against the daily budget. A read the node
   makes to serve another IPFS peer would be a pinned-row read and so would fall
-  under the viewer limit, not the 25 GiB/day cap ruling 6 assigns it. The ledger
+  under the viewer limit, not the 25 GiB/day cap ruling 6 assigns it. The budget
   table allows a `swarm` consumer, but nothing writes it (0204's origin function
   takes `enrolment` and `gateway` only), so the admin page's
   `swarm_bytes_today` always reads 0. Today this is masked, not
@@ -282,10 +288,14 @@ on top of 0194's eligibility view, and two subcommands of the api binary):
   fences"), and nothing else constructs a `Sweeper`. What does still happen
   when a video leaves the eligibility view (private, blocked, deleted, …): the
   origin's per-read approval joins that view, so the node can no longer read
-  the video's bytes through the origin, and the playback session stops offering
-  the root. What does not: the ledger row stays `pinned`, the node keeps the pin
+  the video's bytes through the origin — after the origin's positive approval
+  cache expires, up to 10 s — and the playback session stops offering the
+  root. What does not: the ledger row stays `pinned`, the node keeps the pin
   and the blocks it stores itself (the dag-pb nodes; the raw leaves are URL
-  references to the origin), and nothing removes them.
+  references to the origin), and nothing removes them. Those retained blocks
+  are still on the node after the video has left the view. Security: needs
+  owner attention before the `/ipfs/*` route is switched on for any instance;
+  the sweep must be wired first.
 - **The open-report check happens only at enrolment.** The candidate query and
   the gate re-asked just before pinning both exclude a video with an open report
   (`internal/store/queries/ipfs_reference.sql`); the leaving-the-gate query the
