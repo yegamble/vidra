@@ -1817,7 +1817,13 @@ responses stall for that long, at most `BACKUP_IPFS_REFERENCE_TIMEOUT` seconds
 (default 600; a copy still running then is abandoned and fails the run). A
 normal exit, a failure and SIGHUP/SIGINT/SIGTERM all unpause it; SIGKILL (or
 the host losing power) cannot be caught and leaves it paused, so the next run
-unpauses a node it finds paused before taking its own archive.
+unpauses a node it finds paused before taking its own archive, and removes any
+`vidra-ipfs-reference-*.tar.gz.part` such a run left (it holds the private key
+and no retention rule matches it). A signal sent only to the backup's own bash
+process (`kill <pid>`, rather than Ctrl-C or `systemctl stop`, which reach the
+whole process group) is handled only once the running copy finishes, so the
+node can stay paused for up to `BACKUP_IPFS_REFERENCE_TIMEOUT` seconds after
+it; signal the process group (`kill -- -<pgid>`) to stop a run promptly.
 A node that is not running, or an archive that fails, still keeps the dump and
 config archive but fails the run (no `last_success`, `/fail` ping). Retention
 is the same 14 daily + 8 weekly.

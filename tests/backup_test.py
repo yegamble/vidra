@@ -580,6 +580,43 @@ open(sys.argv[sys.argv.index('-o') + 1], 'wb').write(b'AGE-CIPHERTEXT')
         self.assertTrue(list(self.backups.glob('vidra-2*.dump.gz')))
         self.assertFalse((self.backups / 'last_success').exists())
 
+    def test_a_part_archive_left_by_a_killed_run_is_removed(self):
+        """A SIGKILLed run (no trap runs) leaves its .part behind. It holds the
+        node's private key and matches no prune pattern, so without this it
+        stayed in backups/ forever, flag on or off."""
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                if enabled:
+                    self.enable_reference_node()
+                self.backups.mkdir(exist_ok=True)
+                stale = self.backups / 'vidra-ipfs-reference-20260101T000000Z.tar.gz.part'
+                stale.write_bytes(b'{"Identity":{"PrivKey":"synthetic"}}')
+                run = self.run_backup()
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertFalse(stale.exists())
+                self.assertEqual(list(self.backups.glob('*.part')), [])
+
+    def test_a_failed_rename_of_the_node_archive_is_a_node_failure(self):
+        """The final mv ran bare: under errexit its failure ended the run before
+        the database dump's off-site copy. It must be reported like every other
+        node failure, after the dump went off-site."""
+        self.enable_reference_node()
+        self.configure_offsite('BACKUP_RCLONE_REMOTE=offsite:\n')
+        mv = self.root / 'bin/mv'
+        mv.write_text('#!/bin/sh\n'
+                      'case "$*" in *vidra-ipfs-reference-*) echo "mv: synthetic failure" >&2; exit 1 ;; esac\n'
+                      'exec /bin/mv "$@"\n')
+        mv.chmod(0o755)
+        run = self.run_backup(CRYPT_REMOTES='offsite')
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn('ipfs-reference', run.stderr)
+        self.assertIn('could not be renamed', run.stderr)
+        uploads = [Path(c[1]).name for c in self.offsite_calls('rclone')]
+        self.assertTrue(any(name.endswith('.dump.gz') for name in uploads), uploads)
+        self.assertFalse(any('ipfs-reference' in name for name in uploads), uploads)
+        self.assertEqual(self.node_archives(), [])
+        self.assertFalse((self.backups / 'last_success').exists())
+
     def test_a_node_that_is_not_running_fails_the_run_after_the_dump(self):
         self.enable_reference_node()
         run = self.run_backup(KUBO_CID='')

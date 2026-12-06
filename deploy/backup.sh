@@ -345,6 +345,24 @@ fi
 # fail the run. `--foreground` keeps the docker client in this script's
 # process group, so a signal sent to the run still reaches it; the daemon
 # removes the --rm container once its client is gone.
+#
+# That holds for a signal sent to the whole group: Ctrl-C, or `systemctl stop`
+# (which signals every process in the unit's cgroup). A signal delivered ONLY
+# to this bash process (`kill <pid>`) is different: bash runs a trap only once
+# the foreground pipeline it is waiting on has finished, so the copy keeps
+# going and the EXIT trap's unpause waits for it — up to
+# BACKUP_IPFS_REFERENCE_TIMEOUT seconds, after which timeout(1) ends the copy
+# and the trap unpauses the node. To stop a run promptly, signal its process
+# group, not its pid.
+#
+# A run killed by SIGKILL (which no trap sees) leaves its .part behind. That
+# file holds the node's private identity key and matches no prune pattern, so
+# it would sit in backups/ indefinitely and travel with every copy of the
+# directory. Every leftover is removed here, before this run writes its own,
+# whatever the flag says now — an operator who turned the profile off after
+# such a run still has the key on disk. It cannot be another live run's file:
+# vidra_maintenance_lock above serialises backup runs.
+rm -f -- "$BACKUP_DIR"/vidra-ipfs-reference-*.tar.gz.part
 KUBO_OUT=""
 KUBO_FAIL=""
 if is_true "$(env_get IPFS_REFERENCE_ENABLED false)"; then
@@ -391,9 +409,16 @@ if is_true "$(env_get IPFS_REFERENCE_ENABLED false)"; then
     if [ -z "$KUBO_FAIL" ]; then
       # Without config (the identity) the archive cannot bring the node back.
       if KUBO_MEMBERS="$(tar -tzf "$KUBO_TMP")" && grep -qx 'ipfs/config' <<<"$KUBO_MEMBERS"; then
-        KUBO_OUT="${KUBO_TMP%.part}"
-        mv "$KUBO_TMP" "$KUBO_OUT"
-        log "wrote $KUBO_OUT ($(du -h "$KUBO_OUT" | cut -f1)): holds the node's private identity key"
+        # Guarded, not bare: under errexit a failed rename (full or read-only
+        # disk, a permissions change on backups/) would end the run HERE, before
+        # the database dump's off-site copy below. It is a node failure like the
+        # others: recorded, raised after retention. The .part is removed below.
+        if mv "$KUBO_TMP" "${KUBO_TMP%.part}"; then
+          KUBO_OUT="${KUBO_TMP%.part}"
+          log "wrote $KUBO_OUT ($(du -h "$KUBO_OUT" | cut -f1)): holds the node's private identity key"
+        else
+          KUBO_FAIL="the ipfs-reference-kubo archive could not be renamed into place (output above); it was NOT backed up."
+        fi
       else
         KUBO_FAIL="the ipfs-reference-kubo archive is unreadable or has no ipfs/config; NOT keeping it."
       fi
