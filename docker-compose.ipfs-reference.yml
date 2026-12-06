@@ -1,0 +1,133 @@
+# Reference IPFS node for verified playback: the `ipfs-reference` profile.
+#
+# OPT-IN. deploy/lib.sh adds this file AND `--profile ipfs-reference` only when
+# the env file sets IPFS_REFERENCE_ENABLED=true; otherwise neither is in the
+# chain and the rendered model is exactly what it was without this file. Never
+# pass it by hand without the profile: the caddy half below applies whether or
+# not the profile is on.
+#
+# What it is (spec 2026-09-20 section 0, rulings of 2026-12-05): this
+# instance's own Kubo node, serving content-addressed blocks that the viewer's
+# browser hash-checks. Every byte still comes from this host and its storage;
+# nothing here offloads delivery or reaches other IPFS peers.
+#
+# THIS FILE IS PART 1. It runs the node and opens the same-origin /ipfs/* route
+# to it. Nothing enrols content yet: the origin and the enroller join in a later
+# overlay change, so until then the node is empty and the route answers with
+# what an empty node holds.
+#
+# Networks — the isolation is the point, so each one has exactly the members
+# it needs, every one is `internal` (no route off the host), and the node is
+# NOT on the project's default network (so postgres, redis, api and worker
+# cannot reach it at all):
+#   ipfs-ref-gw      node + caddy. The node's gateway listens on its address
+#                    here and nowhere else.
+#   ipfs-ref-rpc     node + (later) the enroller. The RPC listens on the node's
+#                    address here and nowhere else. Caddy, api and worker never
+#                    join it, and the RPC token file is mounted into the node
+#                    (and later the enroller) only, never into api or worker.
+#   ipfs-ref-origin  node + (later) the origin, which the node reads blocks
+#                    from by URL.
+# Each network has a fixed subnet. The node's two listening addresses are
+# static, outside the `ip_range` Docker hands out dynamically, so a container
+# that joins first can never take them. All of it is overridable from the env
+# file in case these ranges collide with a network on the host.
+services:
+  ipfs-reference-kubo:
+    # Pinned by digest (the multi-arch index of v0.43.0). The version must
+    # agree with every other Kubo pin in this repo: scripts/ci/check-kubo-pins.sh
+    # fails `validate` when they disagree.
+    image: ipfs/kubo:v0.43.0@sha256:63f5502f7a01b82a675e45bae81b2f5dfa90248ec4a86cd0a58c218347e1f2d2
+    profiles: [ipfs-reference]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    # The image's own uid/gid. Starting as it skips the entrypoint's root
+    # branch (chown + gosu), so no capability is needed at all.
+    user: "1000:100"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: ${IPFS_REFERENCE_CPUS:-1.0}
+    mem_limit: ${IPFS_REFERENCE_MEM_LIMIT:-1g}
+    environment:
+      IPFS_TELEMETRY: "off"
+      # Read by deploy/ipfs-reference/profile/001-reference-node.sh, which
+      # binds the RPC and the gateway to these addresses only.
+      IPFS_REFERENCE_KUBO_RPC_IP: ${IPFS_REFERENCE_KUBO_RPC_IP:-172.30.82.2}
+      IPFS_REFERENCE_KUBO_GW_IP: ${IPFS_REFERENCE_KUBO_GW_IP:-172.30.81.2}
+      IPFS_REFERENCE_GATEWAY_MAX_CONCURRENT: ${IPFS_REFERENCE_GATEWAY_MAX_CONCURRENT:-256}
+    volumes:
+      # The repo: config (which holds the node's identity) plus the datastore.
+      - ipfs_reference_repo:/data/ipfs
+      - type: bind
+        source: ./deploy/ipfs-reference/profile/001-reference-node.sh
+        target: /container-init.d/001-reference-node.sh
+        read_only: true
+        bind:
+          create_host_path: false
+    secrets:
+      - source: ipfs_reference_rpc_token
+        target: ipfs_reference_rpc_token
+    networks:
+      ipfs-ref-gw:
+        ipv4_address: ${IPFS_REFERENCE_KUBO_GW_IP:-172.30.81.2}
+      ipfs-ref-rpc:
+        ipv4_address: ${IPFS_REFERENCE_KUBO_RPC_IP:-172.30.82.2}
+      ipfs-ref-origin: {}
+    # The image's healthcheck calls the RPC on 127.0.0.1 without a token,
+    # and the RPC is neither there nor open. An inline (identity) CID asks the
+    # gateway for a raw block it can answer without any stored content.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null \"http://$${IPFS_REFERENCE_KUBO_GW_IP}:8080/ipfs/bafkqaaa?format=raw\" || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  caddy:
+    # `default` must stay listed: naming any network replaces the implicit one,
+    # and Caddy would lose api and frontend.
+    networks:
+      default: {}
+      ipfs-ref-gw: {}
+    volumes:
+      # Replaces the closed snippet docker-compose.prod.yml mounts at the same
+      # target. deploy.sh's reload step reads the source from the rendered
+      # model, so switching the profile on or off recreates Caddy.
+      - ./deploy/Caddyfile.ipfs-gateway.on:/etc/caddy/ipfs-reference.caddy:ro
+
+networks:
+  ipfs-ref-gw:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${IPFS_REFERENCE_GW_SUBNET:-172.30.81.0/28}
+          ip_range: ${IPFS_REFERENCE_GW_IP_RANGE:-172.30.81.8/29}
+  ipfs-ref-rpc:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${IPFS_REFERENCE_RPC_SUBNET:-172.30.82.0/28}
+          ip_range: ${IPFS_REFERENCE_RPC_IP_RANGE:-172.30.82.8/29}
+  # The origin joins this network as a service named EXACTLY
+  # `ipfs-reference-origin`, listening on 8785: every block reference the node
+  # stores is `http://ipfs-reference-origin:8785/v1/references/...` (frozen in
+  # vidra-core internal/ipfsreference, core#701). Renaming that service, or
+  # giving another member that name or alias, breaks every stored reference.
+  ipfs-ref-origin:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${IPFS_REFERENCE_ORIGIN_SUBNET:-172.30.83.0/28}
+
+volumes:
+  ipfs_reference_repo:
+
+secrets:
+  # Must be readable by uid 1000 (the node's user); the bytes are a 40-128
+  # character [A-Za-z0-9_-] bearer token. Never mounted into api or worker.
+  ipfs_reference_rpc_token:
+    file: ${IPFS_REFERENCE_RPC_TOKEN_FILE:?set IPFS_REFERENCE_RPC_TOKEN_FILE to the reference node RPC token file}

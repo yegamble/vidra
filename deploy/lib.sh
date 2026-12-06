@@ -22,11 +22,13 @@
 #   * log()     — defined. The messages below carry the caller's own [tag]
 #                 prefix on purpose, so a line about external datastores reads
 #                 as `[backup]` or `[deploy]` rather than as coming from here.
+#   * die()     — defined, for the refusals in vidra_compose_chain.
 #
 # PROVIDES
 #   env_get KEY [DEFAULT]  value from the process env, else $ENV_FILE, else DEFAULT
 #   is_true VALUE          exit 0 for the spellings of "yes" an operator types
 #   edge_profile           prints `edge` unless VIDRA_TLS_MODE=external
+#   ipfs_reference_guard   dies when IPFS_REFERENCE_ENABLED cannot work as ruled
 #   vidra_compose_chain    sets COMPOSE=(...), EXTERNAL_POSTGRES, EXTERNAL_REDIS
 #   is_bundle_tree ROOT    exit 0 when ROOT was unpacked, not cloned
 #   bundle_manifest_get ROOT KEY [DEFAULT]   one value from vidra-bundle.manifest
@@ -117,6 +119,53 @@ edge_profile() {
   esac
 }
 
+# ipfs_reference_guard — die unless the reference profile can work as ruled.
+# Called by vidra_compose_chain before it adds the overlay, so deploy, rollback,
+# restore, backup and compose.sh all refuse the same env file the same way.
+#
+# 1. IPFS_GATEWAY_URL must NOT be on this site's host. The profile serves
+#    verified playback at PUBLIC_BASE_URL/ipfs/*. A copy-mirror gateway on the
+#    same host would answer the same paths: Caddy's /ipfs/* route would shadow
+#    one of them, and vidra-core's QoE classifier (core#696) books same-origin
+#    /ipfs/ as the unverified gateway in that configuration, so verified
+#    first-frame times could never be measured. Compared by HOSTNAME, which is
+#    stricter than an origin match on purpose: an http:// gateway URL on this
+#    host is redirected by Caddy to https:// and lands on the same route.
+# 2. Caddy must be this deployment's edge. The gateway network is joined by
+#    Vidra's Caddy and nothing else; under VIDRA_TLS_MODE=external there is no
+#    Caddy in the project and the node would be reachable by no one.
+ipfs_reference_guard() {
+  local rc=0
+  if [ "$(env_get VIDRA_TLS_MODE acme)" = external ]; then
+    die "IPFS_REFERENCE_ENABLED=true needs Vidra's own Caddy (the /ipfs/* route lives there), but VIDRA_TLS_MODE=external runs none. Turn the reference profile off."
+  fi
+  python3 - "$(env_get PUBLIC_BASE_URL '')" "$(env_get IPFS_GATEWAY_URL '')" <<'PY' || rc=$?
+import sys
+from urllib.parse import urlsplit
+
+def host(raw):
+    try:
+        parts = urlsplit(raw.strip())
+        if parts.scheme.lower() not in ("http", "https"):
+            return None
+        return (parts.hostname or "").rstrip(".").lower() or None
+    except ValueError:
+        return None
+
+public, gateway = sys.argv[1], sys.argv[2]
+if host(public) is None:
+    sys.exit(2)
+if gateway.strip() and host(gateway) in (None, host(public)):
+    sys.exit(3)
+PY
+  case "$rc" in
+    0) ;;
+    2) die "IPFS_REFERENCE_ENABLED=true needs a valid http(s) PUBLIC_BASE_URL to check IPFS_GATEWAY_URL against." ;;
+    3) die "IPFS_REFERENCE_ENABLED=true refused: IPFS_GATEWAY_URL is on this site's host (or is not a valid http(s) URL). The reference profile serves /ipfs/* on PUBLIC_BASE_URL, so a copy-mirror gateway there would collide with it and verified playback could not be measured. Put the copy-mirror gateway on its own hostname, or turn the reference profile off." ;;
+    *) die "IPFS_REFERENCE_ENABLED=true: could not check IPFS_GATEWAY_URL (python3 exit $rc)." ;;
+  esac
+}
+
 # vidra_compose_chain — build the compose invocation from the env file rather
 # than hardcoding it, so `vidra setup` can change the SHAPE of the stack
 # (external datastores, extra profiles) without editing any of these scripts.
@@ -156,6 +205,16 @@ vidra_compose_chain() {
 
   if is_true "$(env_get IPFS_MANAGED_NODE false)"; then
     COMPOSE+=(-f docker-compose.ipfs-managed.yml)
+  fi
+
+  # The reference node (verified IPFS playback). The overlay and its profile go
+  # in TOGETHER or not at all: the overlay also re-points Caddy's /ipfs/*
+  # snippet, so the file without the profile would open a route to no node.
+  local reference_profile=""
+  if is_true "$(env_get IPFS_REFERENCE_ENABLED false)"; then
+    ipfs_reference_guard
+    COMPOSE+=(-f docker-compose.ipfs-reference.yml)
+    reference_profile=ipfs-reference
   fi
 
   LOCAL_ATPROTO_PDS=0
@@ -198,7 +257,7 @@ vidra_compose_chain() {
   # --profile core twice changes nothing, but it makes two `ps` outputs annoying
   # to compare.
   # shellcheck disable=SC2046  # word splitting is the point: these are lists.
-  for profile in $(env_get VIDRA_COMPOSE_PROFILES "core frontend") $(env_get EXTRA_COMPOSE_PROFILES "") $(edge_profile); do
+  for profile in $(env_get VIDRA_COMPOSE_PROFILES "core frontend") $(env_get EXTRA_COMPOSE_PROFILES "") $(edge_profile) $reference_profile; do
     case " $seen_profiles " in
       *" $profile "*) continue ;;
     esac

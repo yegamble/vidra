@@ -1,0 +1,340 @@
+"""The `ipfs-reference` Compose profile: the reference Kubo node, part 1.
+
+Rulings of 2026-12-05 (spec 2026-09-20 section 0.4): the gateway is on a network
+only Caddy joins, the RPC is never reachable from Caddy, api or worker, the
+add-capable token never reaches api or worker, and the node serves verifiable
+responses only (NoFetch, DeserializedResponses=false). With the flag off the
+chain, and so the rendered model, is exactly what it was.
+
+The render tests need the `docker compose` CLI (no daemon). A missing CLI
+fails rather than skips: a skip must not read as a pass.
+"""
+import ipaddress
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+OVERLAY = 'docker-compose.ipfs-reference.yml'
+INIT = ROOT / 'deploy/ipfs-reference/profile/001-reference-node.sh'
+NETWORKS = ('ipfs-ref-gw', 'ipfs-ref-rpc', 'ipfs-ref-origin')
+SNIPPET = '/etc/caddy/ipfs-reference.caddy'
+TOKEN = 'A' * 48
+# Exactly what vidra-core internal/ipfsreference/kubo calls.
+ENROLLER_PATHS = ['/api/v0/add', '/api/v0/pin/add', '/api/v0/pin/ls', '/api/v0/pin/rm',
+                  '/api/v0/refs', '/api/v0/block/rm', '/api/v0/filestore/ls']
+
+
+def overlay():
+    return yaml.safe_load((ROOT / OVERLAY).read_text())
+
+
+def prod_caddy_volumes():
+    # docker-compose.prod.yml carries !reset/!override tags; compose the node
+    # graph instead of constructing it, and read caddy's (plain) volume strings.
+    def field(node, key):
+        return next(value for name, value in node.value if name.value == key)
+    services = field(yaml.compose((ROOT / 'docker-compose.prod.yml').read_text()), 'services')
+    return [item.value for item in field(field(services, 'caddy'), 'volumes').value]
+
+
+def compose_cli():
+    if shutil.which('docker') is None:
+        raise AssertionError('the docker compose CLI is required to render the profile')
+    return ['docker', 'compose']
+
+
+class OverlayShape(unittest.TestCase):
+    def test_networks_are_internal_with_fixed_subnets(self):
+        networks = overlay()['networks']
+        self.assertEqual(set(networks), set(NETWORKS))
+        for name, spec in networks.items():
+            self.assertIs(spec.get('internal'), True, name)
+            self.assertEqual(len(spec['ipam']['config']), 1, name)
+            self.assertIn('subnet', spec['ipam']['config'][0], name)
+
+    def test_only_caddy_and_kubo_are_touched(self):
+        self.assertEqual(set(overlay()['services']), {'ipfs-reference-kubo', 'caddy'})
+
+    def test_kubo_is_pinned_profiled_and_off_the_default_network(self):
+        kubo = overlay()['services']['ipfs-reference-kubo']
+        self.assertRegex(kubo['image'], r'^ipfs/kubo:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$')
+        self.assertEqual(kubo['profiles'], ['ipfs-reference'])
+        self.assertEqual(set(kubo['networks']), set(NETWORKS))
+        self.assertNotIn('ports', kubo)
+        self.assertEqual(kubo['cap_drop'], ['ALL'])
+
+    def test_caddy_joins_only_the_gateway_network_and_mounts_the_open_snippet(self):
+        caddy = overlay()['services']['caddy']
+        self.assertEqual(set(caddy['networks']), {'default', 'ipfs-ref-gw'})
+        self.assertEqual(caddy['volumes'], [f'./deploy/Caddyfile.ipfs-gateway.on:{SNIPPET}:ro'])
+        self.assertNotIn('secrets', caddy)
+
+    def test_token_secret_is_mounted_only_on_kubo(self):
+        services = overlay()['services']
+        holders = [name for name, svc in services.items() if svc.get('secrets')]
+        self.assertEqual(holders, ['ipfs-reference-kubo'])
+        self.assertIn('ipfs_reference_rpc_token', overlay()['secrets'])
+
+
+class RenderedProfile(unittest.TestCase):
+    """Merge the overlay onto a stub of the real caddy service and api/worker."""
+
+    def render(self, extra_env=None, extra_files=()):
+        with tempfile.TemporaryDirectory() as tmp:
+            token = Path(tmp) / 'token'
+            token.write_text(TOKEN)
+            base = Path(tmp) / 'base.yml'
+            base.write_text(yaml.safe_dump({'services': {
+                'api': {'image': 'scratch'}, 'worker': {'image': 'scratch'},
+                'caddy': {'image': 'scratch', 'profiles': ['edge'], 'volumes': prod_caddy_volumes()},
+            }, 'volumes': {'caddy_data': {}, 'caddy_config': {}}}))
+            env = {k: v for k, v in os.environ.items() if k in ('PATH', 'HOME', 'DOCKER_CONFIG')}
+            env.update({'IPFS_REFERENCE_RPC_TOKEN_FILE': str(token)}, **(extra_env or {}))
+            out = subprocess.run(
+                compose_cli() + ['-p', 'ipfs-reference-test', '--project-directory', str(ROOT),
+                                 '-f', str(base), '-f', str(ROOT / OVERLAY),
+                                 *[a for f in extra_files for a in ('-f', str(f))],
+                                 '--profile', 'edge', '--profile', 'ipfs-reference',
+                                 'config', '--format', 'json'],
+                cwd=ROOT, env=env, text=True, capture_output=True)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            return json.loads(out.stdout)
+
+    def test_network_membership(self):
+        model = self.render()
+        services = model['services']
+        for name in ('api', 'worker'):
+            self.assertFalse(set(services[name].get('networks', {})) & set(NETWORKS), name)
+            self.assertNotIn('secrets', services[name])
+        self.assertEqual(set(services['caddy']['networks']), {'default', 'ipfs-ref-gw'})
+        kubo = services['ipfs-reference-kubo']
+        self.assertEqual(set(kubo['networks']), set(NETWORKS))
+        self.assertEqual([s['source'] for s in kubo['secrets']], ['ipfs_reference_rpc_token'])
+
+    def test_static_addresses_sit_in_the_subnet_outside_the_dynamic_range(self):
+        model = self.render()
+        kubo = model['services']['ipfs-reference-kubo']
+        for net, var in (('ipfs-ref-gw', 'IPFS_REFERENCE_KUBO_GW_IP'),
+                         ('ipfs-ref-rpc', 'IPFS_REFERENCE_KUBO_RPC_IP')):
+            address = ipaddress.ip_address(kubo['networks'][net]['ipv4_address'])
+            # The init script binds to what the environment says; it must be
+            # the same address Compose assigns.
+            self.assertEqual(str(address), kubo['environment'][var])
+            ipam = model['networks'][net]['ipam']['config'][0]
+            self.assertIn(address, ipaddress.ip_network(ipam['subnet']))
+            self.assertNotIn(address, ipaddress.ip_network(ipam['ip_range']))
+            self.assertTrue(ipaddress.ip_network(ipam['ip_range']).subnet_of(
+                ipaddress.ip_network(ipam['subnet'])))
+        self.assertNotEqual(kubo['networks']['ipfs-ref-gw']['ipv4_address'],
+                            kubo['networks']['ipfs-ref-rpc']['ipv4_address'])
+
+    def test_origin_service_name_can_join_the_origin_network(self):
+        # Every stored block reference is http://ipfs-reference-origin:8785/...
+        # (vidra-core params.go OriginBase, core#701). The next overlay change
+        # adds that service; the name must be free and the network joinable.
+        self.assertNotIn('ipfs-reference-origin', overlay()['services'])
+        with tempfile.TemporaryDirectory() as tmp:
+            origin = Path(tmp) / 'origin.yml'
+            origin.write_text(yaml.safe_dump({'services': {'ipfs-reference-origin': {
+                'image': 'scratch', 'profiles': ['ipfs-reference'],
+                'networks': ['default', 'ipfs-ref-origin']}}}))
+            services = self.render(extra_files=[origin])['services']
+        self.assertEqual(set(services['ipfs-reference-origin']['networks']),
+                         {'default', 'ipfs-ref-origin'})
+        self.assertIn('ipfs-ref-origin', services['ipfs-reference-kubo']['networks'])
+
+    def test_the_open_snippet_replaces_the_closed_one(self):
+        mounts = [v for v in self.render()['services']['caddy']['volumes'] if v['target'] == SNIPPET]
+        self.assertEqual(len(mounts), 1)
+        self.assertEqual(Path(mounts[0]['source']), ROOT / 'deploy/Caddyfile.ipfs-gateway.on')
+        self.assertTrue(mounts[0]['read_only'])
+
+    def test_init_script_is_mounted_read_only(self):
+        kubo = self.render()['services']['ipfs-reference-kubo']
+        mounts = {v['target']: v for v in kubo['volumes']}
+        init = mounts['/container-init.d/001-reference-node.sh']
+        self.assertEqual(Path(init['source']), INIT)
+        self.assertTrue(init['read_only'])
+        self.assertEqual(mounts['/data/ipfs']['source'], 'ipfs_reference_repo')
+
+    def test_missing_token_file_refuses_to_render(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / 'base.yml'
+            base.write_text('services:\n  caddy:\n    image: scratch\n')
+            env = {k: v for k, v in os.environ.items() if k in ('PATH', 'HOME', 'DOCKER_CONFIG')}
+            out = subprocess.run(
+                compose_cli() + ['--project-directory', str(ROOT), '-f', str(base),
+                                 '-f', str(ROOT / OVERLAY), 'config', '-q'],
+                cwd=ROOT, env=env, text=True, capture_output=True)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('IPFS_REFERENCE_RPC_TOKEN_FILE', out.stderr)
+
+
+class InitScript(unittest.TestCase):
+    """Run the init script against a fake `ipfs` that records every config call."""
+
+    def run_init(self, token=TOKEN, **env_overrides):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        log = Path(tmp) / 'calls.jsonl'
+        fake = Path(tmp) / 'bin' / 'ipfs'
+        fake.parent.mkdir()
+        fake.write_text('#!/usr/bin/env python3\nimport json, os, sys\n'
+                        'open(os.environ["FAKE_IPFS_LOG"], "a").write(json.dumps(sys.argv[1:]) + "\\n")\n')
+        fake.chmod(0o755)
+        token_file = Path(tmp) / 'token'
+        if token is not None:
+            token_file.write_text(token + '\n')
+        env = {'PATH': f'{fake.parent}:/usr/bin:/bin', 'FAKE_IPFS_LOG': str(log),
+               'IPFS_REFERENCE_RPC_TOKEN_PATH': str(token_file),
+               'IPFS_REFERENCE_KUBO_RPC_IP': '172.30.82.2',
+               'IPFS_REFERENCE_KUBO_GW_IP': '172.30.81.2'}
+        env.update(env_overrides)
+        out = subprocess.run(['sh', str(INIT)], env=env, text=True, capture_output=True)
+        calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        config = {}
+        for argv in calls:
+            self.assertEqual(argv[0], 'config', argv)
+            if argv[1] == '--json':
+                config[argv[2]] = json.loads(argv[3])
+            else:
+                config[argv[1]] = argv[2]
+        return out, config
+
+    def test_verifiable_only_local_only_gateway(self):
+        out, config = self.run_init()
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIs(config['Gateway.DeserializedResponses'], False)
+        self.assertIs(config['Gateway.NoFetch'], True)
+        self.assertIs(config['Gateway.NoDNSLink'], True)
+        self.assertIs(config['Gateway.ExposeRoutingAPI'], False)
+        self.assertEqual(config['Gateway.MaxConcurrentRequests'], 256)
+        self.assertIs(config['Experimental.UrlstoreEnabled'], True)
+        self.assertIs(config['Experimental.FilestoreEnabled'], False)
+
+    def test_dag_shape_is_pinned_to_the_golden_root_defaults(self):
+        # Kubo's defaults (config/import.go, 0.43.0 == 0.43.2): core#701's
+        # golden root was proven with them.
+        _, config = self.run_init()
+        imports = {k: v for k, v in config.items() if k.startswith('Import.')}
+        self.assertEqual(imports, {
+            'Import.HashFunction': 'sha2-256',
+            'Import.UnixFSFileMaxLinks': 174,
+            'Import.UnixFSDAGLayout': 'balanced',
+            'Import.UnixFSDirectoryMaxLinks': 0,
+            'Import.UnixFSHAMTDirectoryMaxFanout': 256,
+            'Import.UnixFSHAMTDirectorySizeThreshold': '256KiB',
+            'Import.UnixFSHAMTDirectorySizeEstimation': 'links',
+        })
+
+    def test_no_network(self):
+        _, config = self.run_init()
+        self.assertEqual(config['Addresses.Swarm'], [])
+        self.assertEqual(config['Bootstrap'], [])
+        self.assertEqual(config['Routing.Type'], 'none')
+        self.assertIs(config['AutoConf.Enabled'], False)
+        self.assertEqual(config['Routing.DelegatedRouters'], [])
+        self.assertEqual(config['Ipns.DelegatedPublishers'], [])
+        self.assertEqual(config['DNS.Resolvers'], {})
+
+    def test_listeners_bind_the_per_network_addresses_only(self):
+        _, config = self.run_init()
+        self.assertEqual(config['Addresses.API'], '/ip4/172.30.82.2/tcp/5001')
+        self.assertEqual(config['Addresses.Gateway'], '/ip4/172.30.81.2/tcp/8080')
+
+    def test_token_reaches_the_enroller_paths_only(self):
+        _, config = self.run_init()
+        self.assertEqual(config['API.Authorizations'], {'vidra-reference-enroller': {
+            'AuthSecret': 'bearer:' + TOKEN, 'AllowedPaths': ENROLLER_PATHS}})
+
+    def test_refusals_write_no_config(self):
+        cases = {
+            'no token': dict(token=None),
+            'short token': dict(token='short'),
+            'token with a quote': dict(token='A' * 40 + '"'),
+            'wildcard rpc': dict(IPFS_REFERENCE_KUBO_RPC_IP='0.0.0.0'),
+            'missing gateway ip': dict(IPFS_REFERENCE_KUBO_GW_IP=''),
+            'same address': dict(IPFS_REFERENCE_KUBO_GW_IP='172.30.82.2'),
+            'bad limit': dict(IPFS_REFERENCE_GATEWAY_MAX_CONCURRENT='0'),
+        }
+        for name, kwargs in cases.items():
+            with self.subTest(name):
+                out, config = self.run_init(**kwargs)
+                self.assertNotEqual(out.returncode, 0)
+                self.assertEqual(config, {})
+
+    def test_script_is_executable(self):
+        # Kubo's container_init_run executes an executable script and SOURCES
+        # anything else into its own shell.
+        self.assertTrue(os.access(INIT, os.X_OK))
+
+
+class ComposeChain(unittest.TestCase):
+    """deploy/lib.sh adds the overlay and the profile together, or neither."""
+
+    def chain(self, **values):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / 'test.env'
+            env_file.write_text(''.join(f'{k}={v}\n' for k, v in values.items()))
+            env = {'PATH': os.environ['PATH'], 'HOME': os.environ.get('HOME', tmp),
+                   'ENV_FILE': str(env_file)}
+            out = subprocess.run(
+                ['bash', '-ec', 'log() { :; }; die() { echo "DIE: $*" >&2; exit 9; }; '
+                 '. deploy/lib.sh; vidra_compose_chain; printf "%s\\n" "${COMPOSE[@]}"'],
+                cwd=ROOT, env=env, text=True, capture_output=True)
+            out.stdout = out.stdout.replace(str(env_file), '<env-file>')
+            return out
+
+    def test_flag_off_leaves_the_chain_unchanged(self):
+        base = self.chain(PUBLIC_BASE_URL='https://example.com')
+        for value in ('false', '', 'no'):
+            with self.subTest(value=value):
+                off = self.chain(PUBLIC_BASE_URL='https://example.com', IPFS_REFERENCE_ENABLED=value)
+                self.assertEqual(off.returncode, 0, off.stderr)
+                self.assertEqual(off.stdout, base.stdout)
+                self.assertNotIn(OVERLAY, off.stdout.splitlines())
+                self.assertNotIn('ipfs-reference', off.stdout.splitlines())
+
+    def test_flag_on_adds_overlay_and_profile(self):
+        on = self.chain(PUBLIC_BASE_URL='https://example.com', IPFS_REFERENCE_ENABLED='true',
+                        IPFS_GATEWAY_URL='https://ipfs.example.com')
+        self.assertEqual(on.returncode, 0, on.stderr)
+        argv = on.stdout.splitlines()
+        self.assertEqual(argv[argv.index(OVERLAY) - 1], '-f')
+        self.assertEqual(argv[argv.index('ipfs-reference') - 1], '--profile')
+
+    def test_refuses_a_gateway_on_the_public_host(self):
+        for gateway in ('https://example.com', 'https://EXAMPLE.com/ipfs', 'http://example.com:8080',
+                        'https://example.com.', 'not a url'):
+            with self.subTest(gateway=gateway):
+                out = self.chain(PUBLIC_BASE_URL='https://example.com', IPFS_REFERENCE_ENABLED='true',
+                                 IPFS_GATEWAY_URL=gateway)
+                self.assertEqual(out.returncode, 9, out.stderr)
+                self.assertIn('IPFS_GATEWAY_URL', out.stderr)
+                self.assertNotIn(OVERLAY, out.stdout)
+
+    def test_unset_gateway_is_allowed(self):
+        out = self.chain(PUBLIC_BASE_URL='https://example.com', IPFS_REFERENCE_ENABLED='true')
+        self.assertEqual(out.returncode, 0, out.stderr)
+
+    def test_refuses_without_a_public_base_url(self):
+        out = self.chain(IPFS_REFERENCE_ENABLED='true')
+        self.assertEqual(out.returncode, 9)
+        self.assertIn('PUBLIC_BASE_URL', out.stderr)
+
+    def test_refuses_external_tls(self):
+        out = self.chain(PUBLIC_BASE_URL='https://example.com', IPFS_REFERENCE_ENABLED='true',
+                         VIDRA_TLS_MODE='external')
+        self.assertEqual(out.returncode, 9)
+        self.assertIn('VIDRA_TLS_MODE=external', out.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

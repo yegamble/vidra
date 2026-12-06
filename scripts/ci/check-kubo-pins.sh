@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Fail when the Kubo version pins tracked in this repo disagree.
 #
-# Kubo is pinned independently in two pieces of tooling: the opt-in IPFS
-# manager runs the `ipfs/kubo:vX.Y.Z` image, and the reference node installs a
+# Kubo is pinned independently in three pieces of tooling: the opt-in IPFS
+# manager runs the `ipfs/kubo:vX.Y.Z` image, the `ipfs-reference` Compose
+# profile runs the same image pinned by digest, and the reference node installs a
 # `kubo-vX.Y.Z` binary whose init helper asserts `ipfs version X.Y.Z`. Each has
 # its own doc. Nothing tied them together, so bumping one left the others
 # behind and every lane stayed green: the manager would run one Kubo while the
@@ -33,6 +34,7 @@ V='[0-9]+\.[0-9]+\.[0-9]+'
 pins=(
   "deploy/ipfs-manager.py|IMAGE = 'ipfs/kubo:v${V}'"
   "deploy/IPFS-MANAGER.md|ipfs/kubo:v${V}"
+  "docker-compose.ipfs-reference.yml|image: ipfs/kubo:v${V}@sha256:[0-9a-f]{64}"
   "deploy/ipfs-reference/runtime/README.md|Kubo ${V}"
   "deploy/ipfs-reference/runtime/README.md|kubo-v${V}"
   "deploy/ipfs-reference/runtime/init-node.py|kubo-v${V}"
