@@ -47,6 +47,6 @@ die() { printf '[compose] ERROR: %s\n' "$*" >&2; exit 1; }
 . "$REPO_ROOT/deploy/lib.sh"
 
 # Sets COMPOSE, EXTERNAL_POSTGRES and EXTERNAL_REDIS.
-vidra_compose_chain refuse
+vidra_compose_chain warn
 
 exec "${COMPOSE[@]}" "$@"

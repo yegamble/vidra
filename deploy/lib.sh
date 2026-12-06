@@ -121,7 +121,7 @@ edge_profile() {
 
 # ipfs_reference_problem — print why IPFS_REFERENCE_ENABLED cannot work as
 # ruled, or nothing. vidra_compose_chain decides what a finding stops (see its
-# GUARD MODE): deploy.sh and compose.sh refuse, the maintenance scripts warn.
+# GUARD MODE): deploy.sh refuses, every other caller warns.
 #
 # 1. IPFS_GATEWAY_URL must NOT be on this site's host. The profile serves
 #    verified playback at PUBLIC_BASE_URL/ipfs/*. A copy-mirror gateway on the
@@ -137,8 +137,17 @@ edge_profile() {
 # 2. Caddy must be this deployment's edge. The gateway network is joined by
 #    Vidra's Caddy and nothing else; under VIDRA_TLS_MODE=external there is no
 #    Caddy in the project and the node would be reachable by no one.
+# 3. IPFS_REFERENCE_RPC_TOKEN_FILE must be set. The overlay asserts it with
+#    `:?`, so without it EVERY compose command on this chain (ps, exec, stop,
+#    a backup's dump) fails to render. Naming it here turns Compose's bare
+#    interpolation error into a sentence; it cannot keep the warn-mode
+#    callers alive, because their next compose call still fails to render.
 ipfs_reference_problem() {
   local rc=0
+  if [ -z "$(env_get IPFS_REFERENCE_RPC_TOKEN_FILE '')" ]; then
+    printf '%s' "IPFS_REFERENCE_ENABLED=true but IPFS_REFERENCE_RPC_TOKEN_FILE is not set: docker-compose.ipfs-reference.yml requires it, so every compose command on this chain will fail to render until it is set or the reference profile is turned off."
+    return 0
+  fi
   if [ "$(env_get VIDRA_TLS_MODE acme)" = external ]; then
     printf '%s' "IPFS_REFERENCE_ENABLED=true needs Vidra's own Caddy (the /ipfs/* route lives there), but VIDRA_TLS_MODE=external runs none. Turn the reference profile off."
     return 0
@@ -190,10 +199,12 @@ PY
 #
 # GUARD MODE, the optional first argument: `refuse` (the default) or `warn`. A
 # finding may only stop what it predicts. An unworkable reference-profile
-# setting predicts a broken /ipfs/* route, so deploy.sh and compose.sh (which
-# start or change the stack) refuse it. backup.sh, restore.sh, rollback.sh and
-# peertube-source-sync.sh pass `warn`: they print the finding and still build
-# the SAME chain, so they address the project as it is actually running.
+# setting predicts a broken /ipfs/* route, so deploy.sh, which rolls the stack
+# forward, refuses it. Every other caller passes `warn` and still builds the
+# SAME chain, so it addresses the project as it is actually running: backup.sh,
+# restore.sh, rollback.sh, peertube-source-sync.sh, and compose.sh, the
+# pass-through that snapshot restores, the certificate sync, recovery hints and
+# the documented node-stop command all run through.
 vidra_compose_chain() {
   local profile seen_profiles="" guard_mode="${1:-refuse}" problem
   case "$guard_mode" in
@@ -234,6 +245,15 @@ vidra_compose_chain() {
     if [ -n "$problem" ]; then
       if [ "$guard_mode" = refuse ]; then die "$problem"; fi
       log "WARNING: $problem (continuing: this script does not change the reference node; deploy.sh will refuse until it is fixed)"
+    fi
+    # Set but not visible from here is only ever a warning: the deploy user may
+    # not be able to see a root-owned directory the Docker daemon can, so a
+    # missing file is not proof. If it really is missing, the node fails to
+    # start; nothing else does.
+    local token_file
+    token_file="$(env_get IPFS_REFERENCE_RPC_TOKEN_FILE '')"
+    if [ -n "$token_file" ] && [ ! -e "$token_file" ]; then
+      log "WARNING: IPFS_REFERENCE_RPC_TOKEN_FILE=${token_file} does not exist (or is not visible to this user); ipfs-reference-kubo will not start without it."
     fi
     COMPOSE+=(-f docker-compose.ipfs-reference.yml)
     reference_profile=ipfs-reference

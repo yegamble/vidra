@@ -355,6 +355,9 @@ class ComposeChain(unittest.TestCase):
 
     def chain(self, mode=None, **values):
         with tempfile.TemporaryDirectory() as tmp:
+            token = Path(tmp) / 'token'
+            token.write_text(TOKEN)
+            values.setdefault('IPFS_REFERENCE_RPC_TOKEN_FILE', str(token))
             env_file = Path(tmp) / 'test.env'
             env_file.write_text(''.join(f'{k}={v}\n' for k, v in values.items()), encoding='utf-8')
             env = {'PATH': os.environ['PATH'], 'HOME': os.environ.get('HOME', tmp),
@@ -434,14 +437,57 @@ class ComposeChain(unittest.TestCase):
     def test_external_tls(self):
         self.assert_finding('VIDRA_TLS_MODE=external', VIDRA_TLS_MODE='external')
 
+    def test_unset_token_file(self):
+        self.assert_finding('IPFS_REFERENCE_RPC_TOKEN_FILE', IPFS_REFERENCE_RPC_TOKEN_FILE='')
+
+    def test_token_file_not_visible_only_warns(self):
+        # Not proof it is missing (the deploy user may not see a root-owned
+        # directory), so never a refusal, in either mode.
+        for mode in ('refuse', 'warn'):
+            with self.subTest(mode=mode):
+                out = self.chain(mode, PUBLIC_BASE_URL='https://example.com', IPFS_REFERENCE_ENABLED='true',
+                                 IPFS_REFERENCE_RPC_TOKEN_FILE='/nonexistent/vidra/token')
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertIn('LOG: WARNING: IPFS_REFERENCE_RPC_TOKEN_FILE=/nonexistent/vidra/token', out.stderr)
+                self.assertIn(OVERLAY, out.stdout.splitlines())
+
+    def test_documented_stop_command_runs_despite_a_finding(self):
+        # The env template's stop recipe goes through compose.sh. A finding
+        # (here: the copy-mirror gateway on this host) must not block it.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            token = tmp / 'token'
+            token.write_text(TOKEN)
+            env_file = tmp / 'test.env'
+            env_file.write_text(f'PUBLIC_BASE_URL=https://example.com\nIPFS_REFERENCE_ENABLED=true\n'
+                                f'IPFS_GATEWAY_URL=https://example.com\nIPFS_REFERENCE_RPC_TOKEN_FILE={token}\n')
+            (tmp / 'bin').mkdir()
+            docker = tmp / 'bin' / 'docker'
+            docker.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$DOCKER_ARGV"\n')
+            docker.chmod(0o755)
+            argv_file = tmp / 'argv'
+            env = {'PATH': f'{tmp / "bin"}:{os.environ["PATH"]}', 'HOME': str(tmp),
+                   'ENV_FILE': str(env_file), 'DOCKER_ARGV': str(argv_file)}
+            for command in (['stop', 'ipfs-reference-kubo'], ['rm', '-f', 'ipfs-reference-kubo']):
+                with self.subTest(command=command):
+                    out = subprocess.run(['bash', str(ROOT / 'deploy/compose.sh'), *command],
+                                         cwd=ROOT, env=env, text=True, capture_output=True)
+                    self.assertEqual(out.returncode, 0, out.stderr)
+                    self.assertIn('WARNING', out.stderr)
+                    argv = argv_file.read_text().splitlines()
+                    self.assertIn(OVERLAY, argv)
+                    self.assertEqual(argv[argv.index('ipfs-reference') - 1], '--profile')
+                    self.assertEqual(argv[-len(command):], command)
+
     def test_unknown_mode_is_refused(self):
         out = self.chain('maybe', PUBLIC_BASE_URL='https://example.com')
         self.assertEqual(out.returncode, 9)
 
     def test_each_caller_states_its_mode(self):
-        # A finding may only stop what it predicts: the scripts that start or
-        # change the stack refuse, the maintenance scripts warn.
-        want = {'deploy.sh': 'refuse', 'compose.sh': 'refuse', 'backup.sh': 'warn',
+        # A finding may only stop what it predicts: only deploy.sh, which rolls
+        # the stack forward, refuses. compose.sh is the pass-through that
+        # recovery tooling and the documented node-stop command run through.
+        want = {'deploy.sh': 'refuse', 'compose.sh': 'warn', 'backup.sh': 'warn',
                 'restore.sh': 'warn', 'rollback.sh': 'warn', 'peertube-source-sync.sh': 'warn'}
         callers = {}
         for script in (ROOT / 'deploy').glob('*.sh'):
@@ -465,26 +511,54 @@ class Bundle(unittest.TestCase):
             with self.subTest(overlay=name):
                 self.assertRegex(bundle, rf'(?m)^copy_in {re.escape(name)}$')
 
-    def test_every_file_the_overlay_mounts_is_bundled(self):
-        # Top-level deploy/ files ship by make-bundle's `find -maxdepth 1`;
-        # deploy/ipfs-reference/ files only if named in its explicit list.
+    def test_every_committed_file_an_overlay_mounts_is_bundled(self):
+        # Every overlay the chain can add (docker-compose.prod.yml and each
+        # conditional -f in deploy/lib.sh). A bind source that is a COMMITTED
+        # file must ship: top-level deploy/ files by make-bundle's
+        # `find -maxdepth 1`, deploy/ipfs-reference/ files only if named in its
+        # explicit list, anything else by its own `copy_in`. Untracked sources
+        # (deploy/Caddyfile.local, data/...) are per-host and rightly absent.
         bundle = (ROOT / 'deploy/make-bundle.sh').read_text()
         loop = bundle[bundle.index('for rel in PREPARATION.md'):]
         loop = loop[:loop.index('copy_in "deploy/ipfs-reference/$rel"')]
         listed = {'deploy/ipfs-reference/' + word.rstrip(';') for word in loop.split()}
-        sources = []
-        for svc in overlay()['services'].values():
-            for vol in svc.get('volumes', []):
-                source = vol['source'] if isinstance(vol, dict) else vol.split(':')[0]
-                if source.startswith('./'):
-                    sources.append(source[2:])
-        self.assertIn('deploy/ipfs-reference/profile/001-reference-node.sh', sources)
-        for source in sources:
-            with self.subTest(source=source):
-                self.assertTrue((ROOT / source).is_file(), source)
-                if source.count('/') == 1 and source.startswith('deploy/'):
-                    continue
-                self.assertIn(source, listed)
+        tracked = set(subprocess.run(['git', 'ls-files'], cwd=ROOT, text=True,
+                                     capture_output=True, check=True).stdout.split())
+        lib = (ROOT / 'deploy/lib.sh').read_text()
+        overlays = sorted(set(re.findall(r'-f (docker-compose[\w.-]*\.yml)', lib)) - {'docker-compose.yml'})
+        self.assertIn(OVERLAY, overlays)
+        self.assertIn('docker-compose.prod.yml', overlays)
+
+        def field(node, key):
+            if isinstance(node, yaml.MappingNode):
+                for name, value in node.value:
+                    if name.value == key:
+                        return value
+            return None
+
+        seen = []
+        for name in overlays:
+            # compose(), not load(): the merge tags (!reset/!override) stay inert.
+            services = field(yaml.compose((ROOT / name).read_text()), 'services')
+            for _, svc in (services.value if services is not None else []):
+                volumes = field(svc, 'volumes')
+                for vol in (volumes.value if isinstance(volumes, yaml.SequenceNode) else []):
+                    if isinstance(vol, yaml.ScalarNode):
+                        source = vol.value.split(':')[0]
+                    else:
+                        node = field(vol, 'source')
+                        source = node.value if node is not None else ''
+                    if not source.startswith('./'):
+                        continue
+                    source = source[2:]
+                    seen.append(source)
+                    if source not in tracked:
+                        continue
+                    with self.subTest(overlay=name, source=source):
+                        if source.count('/') == 1 and source.startswith('deploy/'):
+                            continue
+                        self.assertTrue(source in listed or f'copy_in {source}' in bundle, source)
+        self.assertIn('deploy/ipfs-reference/profile/001-reference-node.sh', seen)
 
 
 if __name__ == '__main__':
