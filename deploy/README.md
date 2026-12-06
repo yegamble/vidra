@@ -1717,7 +1717,7 @@ the complete single-host install, including media and a recoverable copy of
 newer data before rollback, see the [install snapshot guide](SNAPSHOTS.md).
 
 A complete `./deploy/backup.sh` run (including the systemd timer) produces
-**two files** with the same UTC timestamp. Inspect the log for an incomplete or
+**two files** with the same UTC timestamp (three with the [reference IPFS node](#reference-ipfs-node) on). Inspect the log for an incomplete or
 missing config archive and check that the expected members are present.
 
 | File | Contents | Kept |
@@ -1806,6 +1806,33 @@ format is a contract; do not "improve" it.
 - **Restore drill (quarterly).** Use an independently held key to recover the
   latest off-site database and config pair on a separate machine. Check media
   and application behavior. [Procedure and acceptance criteria](RECOVERY-DRILL.md)
+
+### Reference IPFS node
+
+With `IPFS_REFERENCE_ENABLED=true`, `backup.sh` writes a third file,
+`backups/vidra-ipfs-reference-<UTC>.tar.gz`: the node's `ipfs_reference_repo`
+volume (its config, which holds the node's **private identity key**, plus its
+datastore). The node is paused while the archive is taken, so `/ipfs/*`
+responses stall for that long, at most `BACKUP_IPFS_REFERENCE_TIMEOUT` seconds
+(default 600; a copy still running then is abandoned and fails the run). A
+normal exit, a failure and SIGHUP/SIGINT/SIGTERM all unpause it; SIGKILL (or
+the host losing power) cannot be caught and leaves it paused, so the next run
+unpauses a node it finds paused before taking its own archive.
+A node that is not running, or an archive that fails, still keeps the dump and
+config archive but fails the run (no `last_success`, `/fail` ping). Retention
+is the same 14 daily + 8 weekly.
+
+- **Off-site only encrypted.** The archive goes off-site only through
+  `BACKUP_AGE_RECIPIENTS` or an rclone `crypt` remote. `BACKUP_OFFSITE_PLAINTEXT`
+  does not cover it: on a plaintext target it stays local and the run fails.
+  The local copy is mode 0600, like the config archive.
+- **Custody.** Whoever holds the age private key (or the crypt remote's
+  password) can impersonate this node's IPFS peer identity. Keep that key with
+  the people who already hold the config archive's key, never on this host.
+  Whether the identity should be backed up at all, or regenerated on recovery,
+  is an open owner decision.
+- **The RPC token file** (`IPFS_REFERENCE_RPC_TOKEN_FILE`) lives outside the
+  tree and is in no archive. Generate a new one on a new host.
 
 ### Off-site with client-side encryption (age)
 
