@@ -1163,7 +1163,7 @@ class CommittedRecordTests(unittest.TestCase):
                                          (ROOT / 'deploy/ipfs-reference' / relative).read_bytes())
         for member in ('./releases/v0.6.4.json', './releases/README.md', './deploy/release-mapping.py',
                        './docker-compose.ipfs-reference-status.yml', './docker-compose.ipfs-reference-playback.yml',
-                       './docker-compose.ipfs-reference.yml'):
+                       './docker-compose.ipfs-reference.yml', './deploy/rtmps/nginx.conf.template'):
             self.assertIn(member, names)
 
 

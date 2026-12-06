@@ -511,13 +511,17 @@ class Bundle(unittest.TestCase):
             with self.subTest(overlay=name):
                 self.assertRegex(bundle, rf'(?m)^copy_in {re.escape(name)}$')
 
-    def test_every_committed_file_an_overlay_mounts_is_bundled(self):
-        # Every overlay the chain can add (docker-compose.prod.yml and each
-        # conditional -f in deploy/lib.sh). A bind source that is a COMMITTED
-        # file must ship: top-level deploy/ files by make-bundle's
-        # `find -maxdepth 1`, deploy/ipfs-reference/ files only if named in its
-        # explicit list, anything else by its own `copy_in`. Untracked sources
-        # (deploy/Caddyfile.local, data/...) are per-host and rightly absent.
+    def test_every_committed_file_a_compose_file_mounts_is_bundled(self):
+        # Every compose file the chain can name: the base docker-compose.yml,
+        # docker-compose.prod.yml and each conditional -f in deploy/lib.sh. A
+        # bind source that is a COMMITTED file must ship: top-level deploy/
+        # files by make-bundle's `find -maxdepth 1`, deploy/ipfs-reference/
+        # files only if named in its explicit list, anything else by its own
+        # `copy_in`. A source that does not ship is created by Docker as an
+        # empty DIRECTORY on a bundle host, and the container crash-loops on
+        # it (the base file's rtmps template went unshipped exactly so).
+        # Untracked sources (deploy/Caddyfile.local, data/...) are per-host
+        # and rightly absent. `${VAR:-./default}` is judged by its default.
         bundle = (ROOT / 'deploy/make-bundle.sh').read_text()
         loop = bundle[bundle.index('for rel in PREPARATION.md'):]
         loop = loop[:loop.index('copy_in "deploy/ipfs-reference/$rel"')]
@@ -525,9 +529,10 @@ class Bundle(unittest.TestCase):
         tracked = set(subprocess.run(['git', 'ls-files'], cwd=ROOT, text=True,
                                      capture_output=True, check=True).stdout.split())
         lib = (ROOT / 'deploy/lib.sh').read_text()
-        overlays = sorted(set(re.findall(r'-f (docker-compose[\w.-]*\.yml)', lib)) - {'docker-compose.yml'})
+        overlays = sorted(set(re.findall(r'-f (docker-compose[\w.-]*\.yml)', lib)))
         self.assertIn(OVERLAY, overlays)
         self.assertIn('docker-compose.prod.yml', overlays)
+        self.assertIn('docker-compose.yml', overlays)
 
         def field(node, key):
             if isinstance(node, yaml.MappingNode):
@@ -544,21 +549,37 @@ class Bundle(unittest.TestCase):
                 volumes = field(svc, 'volumes')
                 for vol in (volumes.value if isinstance(volumes, yaml.SequenceNode) else []):
                     if isinstance(vol, yaml.ScalarNode):
-                        source = vol.value.split(':')[0]
+                        # The short form's `:` also splits `${VAR:-x}`; cut an
+                        # interpolated source at its closing brace instead.
+                        source = vol.value
+                        source = (source[:source.index('}') + 1] if source.startswith('${')
+                                  else source.split(':')[0])
                     else:
                         node = field(vol, 'source')
                         source = node.value if node is not None else ''
+                    default = re.fullmatch(r'\$\{\w+:?-(.*)\}', source)
+                    if default:
+                        source = default.group(1)
                     if not source.startswith('./'):
                         continue
                     source = source[2:]
                     seen.append(source)
-                    if source not in tracked:
-                        continue
-                    with self.subTest(overlay=name, source=source):
-                        if source.count('/') == 1 and source.startswith('deploy/'):
-                            continue
-                        self.assertTrue(source in listed or f'copy_in {source}' in bundle, source)
+                    # `git ls-files` lists files only: a committed DIRECTORY
+                    # source is every tracked file under it, and each must ship.
+                    files = ([source] if source in tracked
+                             else sorted(p for p in tracked if p.startswith(source + '/')))
+                    for path in files:
+                        with self.subTest(overlay=name, source=source, file=path):
+                            if path.count('/') == 1 and path.startswith('deploy/'):
+                                continue
+                            # Anchored: a commented-out `# copy_in` ships nothing.
+                            self.assertTrue(
+                                path in listed
+                                or re.search(rf'(?m)^copy_in {re.escape(path)}$', bundle),
+                                path)
         self.assertIn('deploy/ipfs-reference/profile/001-reference-node.sh', seen)
+        self.assertIn('deploy/rtmps/nginx.conf.template', seen)
+        self.assertIn('deploy/rtmps-certs', seen)
 
 
 if __name__ == '__main__':

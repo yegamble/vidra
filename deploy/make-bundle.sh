@@ -125,6 +125,14 @@ copy_in docker-compose.external-postgres.yml
 copy_in docker-compose.external-redis.yml
 copy_in LICENSE
 
+# docker-compose.yml's rtmps service bind-mounts this template. The top-level
+# deploy/ sweep below is `-maxdepth 1`, so a source in a deploy/ SUBDIRECTORY
+# ships only if it is named; an unshipped bind source is created by Docker as
+# an empty DIRECTORY, and the rtmps nginx then has no template to render.
+# tests/ipfs_reference_profile_test.py fails on any committed bind source that
+# no line here ships.
+copy_in deploy/rtmps/nginx.conf.template
+
 # Every template, not just production.env.example: `vidra setup --template` is
 # pointed at one of them by name, and an operator running a staging instance from
 # a bundle should not have to go and find the file the docs quote.
