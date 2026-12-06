@@ -1817,7 +1817,13 @@ responses stall for that long, at most `BACKUP_IPFS_REFERENCE_TIMEOUT` seconds
 (default 600; a copy still running then is abandoned and fails the run). A
 normal exit, a failure and SIGHUP/SIGINT/SIGTERM all unpause it; SIGKILL (or
 the host losing power) cannot be caught and leaves it paused, so the next run
-unpauses a node it finds paused before taking its own archive.
+unpauses a node it finds paused before taking its own archive, and removes any
+`vidra-ipfs-reference-*.tar.gz.part` such a run left (it holds the private key
+and no retention rule matches it). A signal sent only to the backup's own bash
+process (`kill <pid>`, rather than Ctrl-C or `systemctl stop`, which reach the
+whole process group) is handled only once the running copy finishes, so the
+node can stay paused for up to `BACKUP_IPFS_REFERENCE_TIMEOUT` seconds after
+it; signal the process group (`kill -- -<pgid>`) to stop a run promptly.
 A node that is not running, or an archive that fails, still keeps the dump and
 config archive but fails the run (no `last_success`, `/fail` ping). Retention
 is the same 14 daily + 8 weekly.
@@ -2024,11 +2030,90 @@ the one named by `--ipfs-reference-archive`, just before start-up. A missing
 or unusable archive only warns. The node then keeps what its volume holds;
 on a new host it starts with a new identity and nothing pinned. Nothing
 re-adds pinned videos from the database today: the enroller meant to do it
-is not shipped yet. If the node step fails after the database is restored,
-do not re-run `restore.sh`. Repeat the step by hand instead:
+is not shipped yet. An archive named by hand whose timestamp is not the
+dump's (or cannot be read from either name) is restored with a warning: the
+database's pin ledger and the node's pins may then disagree. Passing
+`--ipfs-reference-archive` with `IPFS_REFERENCE_ENABLED` off warns that
+nothing was restored.
+
+The archive is extracted into `.vidra-restore/` inside the volume and checked
+for `ipfs/config` before the live repo is touched, so a truncated or
+unreadable archive leaves the old repo in place instead of an empty volume
+(which would start the node with a fresh identity). The volume needs free
+space for at least the archive's unpacked size: old and new repo coexist on
+it until the swap is verified. The swap then only renames: the old entries
+move aside into `.vidra-old/`, the staging dir is renamed `.vidra-new/` and
+its entries move in, and `.vidra-old/` is deleted only once `.vidra-new/` is
+empty and `config` is in place. Whatever stops it (an error, a signal,
+`SIGKILL`, the container being killed), one complete repo stays on the
+volume, and the `.vidra-*` directories left behind say where it stopped.
+
+If the node step fails after the database is restored, do not re-run
+`restore.sh`. Repeat the step by hand instead:
 `./deploy/compose.sh stop ipfs-reference-kubo`, then
-`docker run --rm -i --network none --user 1000:100 --volumes-from <kubo container> --entrypoint sh <its image> -c 'find /data/ipfs -mindepth 1 -maxdepth 1 -exec rm -rf {} + && tar -xzf - -C /data' < <archive>`,
+
+```sh
+docker run --rm -i --network none --user 1000:100 --volumes-from <kubo container> \
+  --entrypoint sh <its image> -c 'set -e
+if [ -e /data/ipfs/.vidra-old ] || [ -e /data/ipfs/.vidra-new ]; then
+  echo "refusing: /data/ipfs/.vidra-old or /data/ipfs/.vidra-new exists, so an earlier restore stopped mid-swap and one of them may hold the only complete repo. Nothing was changed. Follow Restoring the reference IPFS node in deploy/README.md." >&2
+  exit 1
+fi
+trap "rm -rf /data/ipfs/.vidra-restore" EXIT
+rm -rf /data/ipfs/.vidra-restore
+mkdir /data/ipfs/.vidra-restore
+tar -xzf - -C /data/ipfs/.vidra-restore
+test -f /data/ipfs/.vidra-restore/ipfs/config
+trap - EXIT
+mkdir /data/ipfs/.vidra-old
+find /data/ipfs -mindepth 1 -maxdepth 1 ! -name ".vidra-*" -exec mv {} /data/ipfs/.vidra-old/ ";"
+if find /data/ipfs -mindepth 1 -maxdepth 1 ! -name ".vidra-*" | grep -q .; then
+  echo "could not move the old repo aside; the new one is intact in /data/ipfs/.vidra-restore/ipfs. See deploy/README.md." >&2
+  exit 1
+fi
+mv /data/ipfs/.vidra-restore /data/ipfs/.vidra-new
+find /data/ipfs/.vidra-new/ipfs -mindepth 1 -maxdepth 1 -exec mv {} /data/ipfs/ ";"
+if ! rmdir /data/ipfs/.vidra-new/ipfs /data/ipfs/.vidra-new || ! test -f /data/ipfs/config; then
+  echo "could not move the new repo into place; the old one is intact in /data/ipfs/.vidra-old. See deploy/README.md." >&2
+  exit 1
+fi
+rm -rf /data/ipfs/.vidra-old' < <archive>
+```
+
 then `./deploy/compose.sh up -d --no-build ipfs-reference-kubo`.
+
+**If it refuses because `.vidra-old` or `.vidra-new` exists**, an earlier
+restore stopped mid-swap, and that directory may hold the only complete repo,
+so nothing deletes it on its own. Look at which `.vidra-*` directories are in
+the volume (`docker run --rm --volumes-from <kubo container> --entrypoint ls
+<its image> -a /data/ipfs`) and run the matching commands with
+`docker run --rm --network none --user 1000:100 --volumes-from <kubo container> --entrypoint sh <its image> -c '<commands>'`,
+then repeat the restore above:
+
+```sh
+# .vidra-restore and .vidra-old
+# Stopped while moving the OLD repo aside: the new repo is complete in
+# .vidra-restore/ipfs, the old one is split. Put the old one back.
+find /data/ipfs/.vidra-old -mindepth 1 -maxdepth 1 -exec mv {} /data/ipfs/ ";"
+rmdir /data/ipfs/.vidra-old && rm -rf /data/ipfs/.vidra-restore
+```
+
+```sh
+# .vidra-new and .vidra-old
+# Stopped while moving the NEW repo in: the old repo is complete in
+# .vidra-old. Finish moving the new one in, then drop the old one.
+find /data/ipfs/.vidra-new/ipfs -mindepth 1 -maxdepth 1 -exec mv {} /data/ipfs/ ";"
+rmdir /data/ipfs/.vidra-new/ipfs /data/ipfs/.vidra-new && test -f /data/ipfs/config && rm -rf /data/ipfs/.vidra-old
+```
+
+```sh
+# .vidra-old alone
+# Stopped after the swap completed: the new repo is in place.
+test -f /data/ipfs/config && rm -rf /data/ipfs/.vidra-old
+```
+
+Each `rmdir` fails if a move did not happen; stop and look before going on.
+
 A restored archive's node config is trusted as it stands (the node runs
 whatever its `config` says), so only restore archives you made yourself.
 
