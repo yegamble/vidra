@@ -379,5 +379,92 @@ compose() {
                          'the trailer text must live in exactly one place')
 
 
+# --- rollback.sh: the reference IPFS node's core floor -----------------------
+
+class RollbackIpfsReferenceFloorTests(unittest.TestCase):
+    """A finding may only stop what it predicts: the floor matters only on an
+    instance that turned the reference profile on, and there it is a refusal
+    that an explicit override lifts."""
+
+    def gate(self, enabled='true', core='v0.7.40', floor='v0.8.0', allow='0'):
+        script = ('set -euo pipefail\n'
+                  f'CORE_TAG="{core}"\nMIN_IPFS_REFERENCE_CORE_TAG="{floor}"\n'
+                  f'ALLOW_IPFS_REFERENCE_BELOW_FLOOR={allow}\nENV_FILE=env/production.env\n'
+                  "log() { printf '[rollback] %s\\n' \"$*\"; }\n"
+                  "die() { printf '[rollback] ERROR: %s\\n' \"$*\" >&2; exit 1; }\n"
+                  f"env_get() {{ printf '%s' '{enabled}'; }}\n"
+                  "is_true() { [ \"$1\" = true ]; }\n"
+                  + extract('rollback.sh', 'semver_ge')
+                  + extract('rollback.sh', 'ipfs_reference_floor_gate')
+                  + '\nipfs_reference_floor_gate\necho reached\n')
+        p = subprocess.run(['bash', '-c', script], capture_output=True, text=True,
+                           env={'PATH': '/usr/bin:/bin'})
+        return p.returncode, p.stdout + p.stderr
+
+    def test_below_the_floor_with_the_profile_on_requires_the_override(self):
+        code, out = self.gate()
+        self.assertNotEqual(code, 0, out)
+        self.assertNotIn('reached', out)
+        self.assertIn('--allow-ipfs-reference-below-floor', out)
+        self.assertIn('IPFS_REFERENCE_ENABLED=false', out)
+        self.assertIn('Nothing was changed', out)
+
+    def test_the_override_proceeds_with_a_warning(self):
+        code, out = self.gate(allow='1')
+        self.assertEqual(code, 0, out)
+        self.assertIn('WARNING', out)
+        self.assertIn('reached', out)
+
+    def test_the_profile_off_is_never_blocked(self):
+        code, out = self.gate(enabled='false')
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('WARNING', out)
+
+    def test_at_or_above_the_floor_passes(self):
+        for core in ('v0.8.0', 'v0.9.1'):
+            code, out = self.gate(core=core)
+            self.assertEqual(code, 0, (core, out))
+            self.assertNotIn('WARNING', out)
+
+    def test_a_non_semver_core_is_reported_as_uncheckable_not_as_older(self):
+        """semver_ge returns 2 for a tag it cannot parse; that is not "older"."""
+        for core in ('latest', 'v0.8', 'main-abc123'):
+            code, out = self.gate(core=core)
+            self.assertNotEqual(code, 0, (core, out))
+            self.assertNotIn('reached', out)
+            self.assertIn('not a vMAJOR.MINOR.PATCH tag', out, core)
+            self.assertNotIn('is older than', out, core)
+            self.assertIn('--allow-ipfs-reference-below-floor', out, core)
+
+    def test_the_override_also_covers_an_uncheckable_core(self):
+        code, out = self.gate(core='latest', allow='1')
+        self.assertEqual(code, 0, out)
+        self.assertIn('WARNING', out)
+        self.assertIn('could not be checked', out)
+        self.assertIn('reached', out)
+
+    def test_core_not_rolled_back_is_not_checked(self):
+        code, out = self.gate(core='')
+        self.assertEqual(code, 0, out)
+
+    def test_an_unset_floor_means_no_check_and_says_so(self):
+        """No released core carries the enroller yet, so the shipped value is
+        empty; an empty floor must never refuse."""
+        code, out = self.gate(floor='')
+        self.assertEqual(code, 0, out)
+        self.assertIn('not checked', out)
+
+    def test_the_gate_runs_before_the_env_file_is_rewritten(self):
+        source = (DEPLOY / 'rollback.sh').read_text()
+        code = '\n'.join(l for l in source.splitlines()
+                         if l.strip() and not l.lstrip().startswith('#'))
+        self.assertIn('--allow-ipfs-reference-below-floor) ALLOW_IPFS_REFERENCE_BELOW_FLOOR=1', code)
+        self.assertLess(code.index('\nipfs_reference_floor_gate\n'),
+                        code.index('env_set_key VIDRA_CORE_TAG'))
+        lib = (DEPLOY / 'lib.sh').read_text()
+        self.assertRegex(lib, r'\nMIN_IPFS_REFERENCE_CORE_TAG=""\n',
+                         'no core release carries the feature yet: the floor stays unset')
+
+
 if __name__ == '__main__':
     unittest.main()

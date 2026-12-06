@@ -182,6 +182,16 @@ PY
   esac
 }
 
+# MIN_IPFS_REFERENCE_CORE_TAG — the first vidra-core release that carries the
+# reference node's enroller and origin (vidra-core C6b, C7c, C8). EMPTY ON
+# PURPOSE, and empty means "not checked": no such release has been cut yet, and
+# a guessed tag would refuse or pass rollbacks on a version nobody built. Set it
+# to that release's tag when it is cut; never lower it afterwards. Read by
+# rollback.sh's ipfs_reference_floor_gate (and by deploy.sh once it refuses
+# below the same floor).
+# shellcheck disable=SC2034  # read by the scripts that source this file
+MIN_IPFS_REFERENCE_CORE_TAG=""
+
 # vidra_compose_chain — build the compose invocation from the env file rather
 # than hardcoding it, so `vidra setup` can change the SHAPE of the stack
 # (external datastores, extra profiles) without editing any of these scripts.
