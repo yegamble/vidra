@@ -26,6 +26,9 @@
 #                    address here and nowhere else. Caddy, api and worker never
 #                    join it, and the RPC token file is mounted into the node
 #                    (and later the enroller) only, never into api or worker.
+#                    MEMBERSHIP of this network is the control: the token only
+#                    gates /api/v0, and the same listener also serves debug,
+#                    metrics and log endpoints that take no token.
 #   ipfs-ref-origin  node + (later) the origin, which the node reads blocks
 #                    from by URL.
 # Each network has a fixed subnet. The node's two listening addresses are

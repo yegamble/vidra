@@ -13,6 +13,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -118,6 +119,26 @@ class RenderedProfile(unittest.TestCase):
         self.assertEqual(set(kubo['networks']), set(NETWORKS))
         self.assertEqual([s['source'] for s in kubo['secrets']], ['ipfs_reference_rpc_token'])
 
+    def test_only_named_services_may_join_each_network(self):
+        # Membership IS the control on these networks. Allowed by name: kubo
+        # everywhere; caddy on gw; the future enroller on rpc; the origin,
+        # under the exact name every stored block reference uses, on origin.
+        allowed = {
+            'ipfs-ref-gw': {'ipfs-reference-kubo', 'caddy'},
+            'ipfs-ref-rpc': {'ipfs-reference-kubo', 'ipfs-reference-enroll'},
+            'ipfs-ref-origin': {'ipfs-reference-kubo', 'ipfs-reference-origin'},
+        }
+        services = self.render()['services']
+        for net, names in allowed.items():
+            members = {name for name, svc in services.items() if net in (svc.get('networks') or {})}
+            self.assertLessEqual(members, names, net)
+            self.assertIn('ipfs-reference-kubo', members, net)
+        # Nothing else in the repo may name these networks.
+        for compose in ROOT.glob('docker-compose*.yml'):
+            if compose.name != OVERLAY:
+                with self.subTest(file=compose.name):
+                    self.assertNotIn('ipfs-ref-', compose.read_text())
+
     def test_static_addresses_sit_in_the_subnet_outside_the_dynamic_range(self):
         model = self.render()
         kubo = model['services']['ipfs-reference-kubo']
@@ -177,6 +198,26 @@ class RenderedProfile(unittest.TestCase):
         self.assertIn('IPFS_REFERENCE_RPC_TOKEN_FILE', out.stderr)
 
 
+# A stand-in for `ipfs config`: logs its argv and applies the setting to
+# $IPFS_PATH/config the way Kubo does (dotted key, JSON or string value).
+FAKE_IPFS = """#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+open(os.environ["FAKE_IPFS_LOG"], "a").write(json.dumps(args) + "\\n")
+assert args[0] == "config", args
+is_json = args[1] == "--json"
+key, raw = args[2:4] if is_json else args[1:3]
+path = os.path.join(os.environ["IPFS_PATH"], "config")
+config = json.load(open(path))
+node = config
+*parents, leaf = key.split(".")
+for part in parents:
+    node = node.setdefault(part, {})
+node[leaf] = json.loads(raw) if is_json else raw
+json.dump(config, open(path, "w"), indent=2)
+"""
+
+
 class InitScript(unittest.TestCase):
     """Run the init script against a fake `ipfs` that records every config call."""
 
@@ -186,19 +227,24 @@ class InitScript(unittest.TestCase):
         log = Path(tmp) / 'calls.jsonl'
         fake = Path(tmp) / 'bin' / 'ipfs'
         fake.parent.mkdir()
-        fake.write_text('#!/usr/bin/env python3\nimport json, os, sys\n'
-                        'open(os.environ["FAKE_IPFS_LOG"], "a").write(json.dumps(sys.argv[1:]) + "\\n")\n')
+        fake.write_text(FAKE_IPFS)
         fake.chmod(0o755)
+        repo = Path(tmp) / 'repo'
+        repo.mkdir()
+        (repo / 'config').write_text('{}')
+        self.repo_config = repo / 'config'
         token_file = Path(tmp) / 'token'
         if token is not None:
             token_file.write_text(token + '\n')
         env = {'PATH': f'{fake.parent}:/usr/bin:/bin', 'FAKE_IPFS_LOG': str(log),
+               'IPFS_PATH': str(repo),
                'IPFS_REFERENCE_RPC_TOKEN_PATH': str(token_file),
                'IPFS_REFERENCE_KUBO_RPC_IP': '172.30.82.2',
                'IPFS_REFERENCE_KUBO_GW_IP': '172.30.81.2'}
         env.update(env_overrides)
         out = subprocess.run(['sh', str(INIT)], env=env, text=True, capture_output=True)
         calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        self.calls = calls
         config = {}
         for argv in calls:
             self.assertEqual(argv[0], 'config', argv)
@@ -250,9 +296,37 @@ class InitScript(unittest.TestCase):
         self.assertEqual(config['Addresses.Gateway'], '/ip4/172.30.81.2/tcp/8080')
 
     def test_token_reaches_the_enroller_paths_only(self):
-        _, config = self.run_init()
-        self.assertEqual(config['API.Authorizations'], {'vidra-reference-enroller': {
+        out, _ = self.run_init()
+        self.assertEqual(out.returncode, 0, out.stderr)
+        final = json.loads(self.repo_config.read_text())
+        self.assertEqual(final['API']['Authorizations'], {'vidra-reference-enroller': {
             'AuthSecret': 'bearer:' + TOKEN, 'AllowedPaths': ENROLLER_PATHS}})
+        self.assertEqual(self.repo_config.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn('PLACEHOLDER', self.repo_config.read_text())
+
+    def test_token_never_reaches_an_argv(self):
+        out, _ = self.run_init()
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(self.calls)
+        for argv in self.calls:
+            self.assertNotIn(TOKEN, ' '.join(argv))
+        # And the script never holds the token in a variable it could expand
+        # into a command: it reads the file only through awk and grep.
+        text = INIT.read_text()
+        self.assertNotRegex(text, r'\$\{?token\b')
+        self.assertNotRegex(text, r'\$\(\s*cat\b')
+
+    def test_multi_line_token_file_is_refused(self):
+        out, config = self.run_init(token=TOKEN + '\n' + TOKEN)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertEqual(config, {})
+
+    def test_no_peers_relays_or_http_retrieval(self):
+        _, config = self.run_init()
+        self.assertEqual(config['Peering.Peers'], [])
+        self.assertIs(config['Swarm.RelayClient.Enabled'], False)
+        self.assertIs(config['Swarm.RelayService.Enabled'], False)
+        self.assertIs(config['HTTPRetrieval.Enabled'], False)
 
     def test_refusals_write_no_config(self):
         cases = {
@@ -279,61 +353,138 @@ class InitScript(unittest.TestCase):
 class ComposeChain(unittest.TestCase):
     """deploy/lib.sh adds the overlay and the profile together, or neither."""
 
-    def chain(self, **values):
+    def chain(self, mode=None, **values):
         with tempfile.TemporaryDirectory() as tmp:
             env_file = Path(tmp) / 'test.env'
-            env_file.write_text(''.join(f'{k}={v}\n' for k, v in values.items()))
+            env_file.write_text(''.join(f'{k}={v}\n' for k, v in values.items()), encoding='utf-8')
             env = {'PATH': os.environ['PATH'], 'HOME': os.environ.get('HOME', tmp),
-                   'ENV_FILE': str(env_file)}
+                   'ENV_FILE': str(env_file), 'LC_ALL': 'C.UTF-8'}
+            call = 'vidra_compose_chain' + (f' {mode}' if mode else '')
             out = subprocess.run(
-                ['bash', '-ec', 'log() { :; }; die() { echo "DIE: $*" >&2; exit 9; }; '
-                 '. deploy/lib.sh; vidra_compose_chain; printf "%s\\n" "${COMPOSE[@]}"'],
+                ['bash', '-ec', 'log() { echo "LOG: $*" >&2; }; die() { echo "DIE: $*" >&2; exit 9; }; '
+                 f'. deploy/lib.sh; {call}; printf "%s\\n" "${{COMPOSE[@]}}"'],
                 cwd=ROOT, env=env, text=True, capture_output=True)
             out.stdout = out.stdout.replace(str(env_file), '<env-file>')
             return out
 
+    def assert_finding(self, needle, **values):
+        """refuse (and the default) stops; warn reports and builds the same chain."""
+        values = {'PUBLIC_BASE_URL': 'https://example.com', 'IPFS_REFERENCE_ENABLED': 'true', **values}
+        for mode in (None, 'refuse'):
+            with self.subTest(mode=mode or 'default'):
+                out = self.chain(mode, **values)
+                self.assertEqual(out.returncode, 9, out.stderr)
+                self.assertIn(needle, out.stderr)
+                self.assertNotIn(OVERLAY, out.stdout)
+        with self.subTest(mode='warn'):
+            out = self.chain('warn', **values)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn('LOG: WARNING:', out.stderr)
+            self.assertIn(needle, out.stderr)
+            argv = out.stdout.splitlines()
+            self.assertIn(OVERLAY, argv)
+            self.assertIn('ipfs-reference', argv)
+
     def test_flag_off_leaves_the_chain_unchanged(self):
         base = self.chain(PUBLIC_BASE_URL='https://example.com')
         for value in ('false', '', 'no'):
-            with self.subTest(value=value):
-                off = self.chain(PUBLIC_BASE_URL='https://example.com', IPFS_REFERENCE_ENABLED=value)
-                self.assertEqual(off.returncode, 0, off.stderr)
-                self.assertEqual(off.stdout, base.stdout)
-                self.assertNotIn(OVERLAY, off.stdout.splitlines())
-                self.assertNotIn('ipfs-reference', off.stdout.splitlines())
+            for mode in (None, 'refuse', 'warn'):
+                with self.subTest(value=value, mode=mode):
+                    off = self.chain(mode, PUBLIC_BASE_URL='https://example.com',
+                                     IPFS_REFERENCE_ENABLED=value)
+                    self.assertEqual(off.returncode, 0, off.stderr)
+                    self.assertEqual(off.stdout, base.stdout)
+                    self.assertNotIn(OVERLAY, off.stdout.splitlines())
+                    self.assertNotIn('ipfs-reference', off.stdout.splitlines())
 
     def test_flag_on_adds_overlay_and_profile(self):
-        on = self.chain(PUBLIC_BASE_URL='https://example.com', IPFS_REFERENCE_ENABLED='true',
-                        IPFS_GATEWAY_URL='https://ipfs.example.com')
-        self.assertEqual(on.returncode, 0, on.stderr)
-        argv = on.stdout.splitlines()
-        self.assertEqual(argv[argv.index(OVERLAY) - 1], '-f')
-        self.assertEqual(argv[argv.index('ipfs-reference') - 1], '--profile')
+        for mode in (None, 'refuse', 'warn'):
+            with self.subTest(mode=mode):
+                on = self.chain(mode, PUBLIC_BASE_URL='https://example.com', IPFS_REFERENCE_ENABLED='true',
+                                IPFS_GATEWAY_URL='https://ipfs.example.com')
+                self.assertEqual(on.returncode, 0, on.stderr)
+                self.assertNotIn('WARNING', on.stderr)
+                argv = on.stdout.splitlines()
+                self.assertEqual(argv[argv.index(OVERLAY) - 1], '-f')
+                self.assertEqual(argv[argv.index('ipfs-reference') - 1], '--profile')
 
-    def test_refuses_a_gateway_on_the_public_host(self):
+    def test_a_gateway_on_the_public_host(self):
         for gateway in ('https://example.com', 'https://EXAMPLE.com/ipfs', 'http://example.com:8080',
                         'https://example.com.', 'not a url'):
             with self.subTest(gateway=gateway):
-                out = self.chain(PUBLIC_BASE_URL='https://example.com', IPFS_REFERENCE_ENABLED='true',
-                                 IPFS_GATEWAY_URL=gateway)
-                self.assertEqual(out.returncode, 9, out.stderr)
-                self.assertIn('IPFS_GATEWAY_URL', out.stderr)
-                self.assertNotIn(OVERLAY, out.stdout)
+                self.assert_finding('IPFS_GATEWAY_URL', IPFS_GATEWAY_URL=gateway)
+
+    def test_parser_ambiguous_urls_are_refused(self):
+        # Where two URL parsers can disagree about the host: refuse, don't normalise.
+        for bad in ('https://ex%61mple.com', 'https://ipfs.example.com\\@example.com',
+                    'https://ipfs.ex\u00e4mple.com'):
+            with self.subTest(gateway=bad):
+                self.assert_finding('IPFS_GATEWAY_URL', IPFS_GATEWAY_URL=bad)
+            with self.subTest(public=bad):
+                self.assert_finding('PUBLIC_BASE_URL', PUBLIC_BASE_URL=bad,
+                                    IPFS_GATEWAY_URL='https://ipfs.example.org')
 
     def test_unset_gateway_is_allowed(self):
         out = self.chain(PUBLIC_BASE_URL='https://example.com', IPFS_REFERENCE_ENABLED='true')
         self.assertEqual(out.returncode, 0, out.stderr)
 
-    def test_refuses_without_a_public_base_url(self):
-        out = self.chain(IPFS_REFERENCE_ENABLED='true')
-        self.assertEqual(out.returncode, 9)
-        self.assertIn('PUBLIC_BASE_URL', out.stderr)
+    def test_without_a_public_base_url(self):
+        self.assert_finding('PUBLIC_BASE_URL', PUBLIC_BASE_URL='')
 
-    def test_refuses_external_tls(self):
-        out = self.chain(PUBLIC_BASE_URL='https://example.com', IPFS_REFERENCE_ENABLED='true',
-                         VIDRA_TLS_MODE='external')
+    def test_external_tls(self):
+        self.assert_finding('VIDRA_TLS_MODE=external', VIDRA_TLS_MODE='external')
+
+    def test_unknown_mode_is_refused(self):
+        out = self.chain('maybe', PUBLIC_BASE_URL='https://example.com')
         self.assertEqual(out.returncode, 9)
-        self.assertIn('VIDRA_TLS_MODE=external', out.stderr)
+
+    def test_each_caller_states_its_mode(self):
+        # A finding may only stop what it predicts: the scripts that start or
+        # change the stack refuse, the maintenance scripts warn.
+        want = {'deploy.sh': 'refuse', 'compose.sh': 'refuse', 'backup.sh': 'warn',
+                'restore.sh': 'warn', 'rollback.sh': 'warn', 'peertube-source-sync.sh': 'warn'}
+        callers = {}
+        for script in (ROOT / 'deploy').glob('*.sh'):
+            if script.name == 'lib.sh':
+                continue
+            for line in script.read_text().splitlines():
+                if line.split()[:1] == ['vidra_compose_chain']:
+                    callers[script.name] = line.split()[1] if len(line.split()) > 1 else None
+        self.assertEqual(callers, want)
+
+
+class Bundle(unittest.TestCase):
+    """A bundle host runs the same chain, so every file it can name must ship."""
+
+    def test_every_overlay_the_chain_can_add_is_bundled(self):
+        bundle = (ROOT / 'deploy/make-bundle.sh').read_text()
+        lib = (ROOT / 'deploy/lib.sh').read_text()
+        overlays = set(re.findall(r'-f (docker-compose[\w.-]*\.yml)', lib))
+        self.assertIn(OVERLAY, overlays)
+        for name in sorted(overlays):
+            with self.subTest(overlay=name):
+                self.assertRegex(bundle, rf'(?m)^copy_in {re.escape(name)}$')
+
+    def test_every_file_the_overlay_mounts_is_bundled(self):
+        # Top-level deploy/ files ship by make-bundle's `find -maxdepth 1`;
+        # deploy/ipfs-reference/ files only if named in its explicit list.
+        bundle = (ROOT / 'deploy/make-bundle.sh').read_text()
+        loop = bundle[bundle.index('for rel in PREPARATION.md'):]
+        loop = loop[:loop.index('copy_in "deploy/ipfs-reference/$rel"')]
+        listed = {'deploy/ipfs-reference/' + word.rstrip(';') for word in loop.split()}
+        sources = []
+        for svc in overlay()['services'].values():
+            for vol in svc.get('volumes', []):
+                source = vol['source'] if isinstance(vol, dict) else vol.split(':')[0]
+                if source.startswith('./'):
+                    sources.append(source[2:])
+        self.assertIn('deploy/ipfs-reference/profile/001-reference-node.sh', sources)
+        for source in sources:
+            with self.subTest(source=source):
+                self.assertTrue((ROOT / source).is_file(), source)
+                if source.count('/') == 1 and source.startswith('deploy/'):
+                    continue
+                self.assertIn(source, listed)
 
 
 if __name__ == '__main__':

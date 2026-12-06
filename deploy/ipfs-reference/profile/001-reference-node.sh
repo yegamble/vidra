@@ -20,9 +20,15 @@
 #     network only Caddy joins), and the RPC ONLY on its address on ipfs-ref-rpc
 #     (the network only the enroller will join). Never 0.0.0.0: the image's
 #     default would put the add-capable RPC on every network the node is on.
-#   * Every RPC call needs the bearer token, and the token reaches only the
-#     paths the enroller's client calls (vidra-core
-#     internal/ipfsreference/kubo). Kubo always allows /api/v0/version.
+#   * NETWORK MEMBERSHIP IS THE CONTROL on the RPC listener, not the token.
+#     Kubo's API.Authorizations check covers /api/v0 only: the same listener
+#     also carries debug, metrics and log endpoints that take no token at all.
+#     The token narrows what the enroller (the only other member of
+#     ipfs-ref-rpc) can call to the paths its client uses (vidra-core
+#     internal/ipfsreference/kubo); Kubo always allows /api/v0/version.
+#   * The token never appears on a command line (it would be readable in the
+#     process list): the setting is written with a placeholder and the bytes
+#     are substituted into the config file from the secret file.
 #   * Blocks are stored as URL references to the origin (urlstore), never as
 #     local file references (filestore).
 #
@@ -49,10 +55,14 @@ is_ipv4 "$gw_ip" || die "IPFS_REFERENCE_KUBO_GW_IP must be this node's IPv4 addr
 printf '%s' "$max_concurrent" | grep -Eqx '[1-9][0-9]{0,5}' || die "IPFS_REFERENCE_GATEWAY_MAX_CONCURRENT must be a positive integer"
 
 [ -f "$token_file" ] && [ -r "$token_file" ] || die "RPC token file ${token_file} is missing or unreadable by uid $(id -u)"
-token=$(cat "$token_file")
-# Same shape as deploy/ipfs-reference/runtime/init-node.py. It also keeps the
-# token safe to place inside the JSON string below without escaping.
-printf '%s' "$token" | grep -Eqx '[A-Za-z0-9_-]{40,128}' || die "RPC token must be 40-128 characters of [A-Za-z0-9_-]"
+config_file="${IPFS_PATH:?IPFS_PATH is not set}/config"
+[ -f "$config_file" ] || die "no Kubo config at ${config_file}"
+# Same shape as deploy/ipfs-reference/runtime/init-node.py, checked on the FILE
+# so the token is never held in a variable or passed as an argument. The
+# charset also keeps it safe inside a JSON string and an awk replacement
+# (no quote, backslash or &).
+awk 'END { exit !(NR == 1) }' "$token_file" || die "RPC token file must hold exactly one line"
+grep -Eqx '[A-Za-z0-9_-]{40,128}' "$token_file" || die "RPC token must be 40-128 characters of [A-Za-z0-9_-]"
 
 set_json() { ipfs config --json "$1" "$2" >/dev/null; }
 set_str() { ipfs config "$1" "$2" >/dev/null; }
@@ -76,6 +86,14 @@ set_json Ipns.DelegatedPublishers '[]'
 set_str Routing.Type none
 set_json Discovery.MDNS.Enabled false
 set_json Provide.Enabled false
+
+# No peers, no relays, no HTTP block retrieval from providers (all exist in
+# 0.43.0's config structs: Peering.Peers, Swarm.RelayClient/RelayService,
+# HTTPRetrieval.Enabled).
+set_json Peering.Peers '[]'
+set_json Swarm.RelayClient.Enabled false
+set_json Swarm.RelayService.Enabled false
+set_json HTTPRetrieval.Enabled false
 
 # Gateway: verifiable responses, local content only.
 set_json Gateway.NoFetch true
@@ -112,7 +130,20 @@ set_json Experimental.FilestoreEnabled false
 # each pin command is listed rather than /api/v0/pin (which would also allow
 # pin/remote, pin/update and pin/verify). /api/v0/refs also admits
 # /api/v0/refs/local.
-set_json API.Authorizations "{\"vidra-reference-enroller\":{\"AuthSecret\":\"bearer:${token}\",\"AllowedPaths\":[\"/api/v0/add\",\"/api/v0/pin/add\",\"/api/v0/pin/ls\",\"/api/v0/pin/rm\",\"/api/v0/refs\",\"/api/v0/block/rm\",\"/api/v0/filestore/ls\"]}}"
-unset token
+placeholder=VIDRA_REFERENCE_RPC_TOKEN_PLACEHOLDER
+set_json API.Authorizations "{\"vidra-reference-enroller\":{\"AuthSecret\":\"bearer:${placeholder}\",\"AllowedPaths\":[\"/api/v0/add\",\"/api/v0/pin/add\",\"/api/v0/pin/ls\",\"/api/v0/pin/rm\",\"/api/v0/refs\",\"/api/v0/block/rm\",\"/api/v0/filestore/ls\"]}}"
+# Substitute the token from the secret file. awk reads the token file first
+# (NR == FNR), so the bytes travel file -> awk -> file and never through argv.
+# Exactly one substitution, or the placeholder (an AuthSecret anyone could
+# guess) would be left standing.
+umask 077
+tmp_config="${config_file}.vidra-token.$$"
+awk -v ph="$placeholder" '
+  NR == FNR { token = $0; next }
+  { n += gsub(ph, token); print }
+  END { exit (n == 1 ? 0 : 3) }
+' "$token_file" "$config_file" > "$tmp_config" || { rm -f "$tmp_config"; die "could not place the RPC token in ${config_file}"; }
+chmod 0600 "$tmp_config"
+mv -f "$tmp_config" "$config_file"
 
 log "configured: rpc ${rpc_ip}:5001, gateway ${gw_ip}:8080, raw/CAR only, no fetch, no swarm"

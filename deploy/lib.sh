@@ -28,8 +28,8 @@
 #   env_get KEY [DEFAULT]  value from the process env, else $ENV_FILE, else DEFAULT
 #   is_true VALUE          exit 0 for the spellings of "yes" an operator types
 #   edge_profile           prints `edge` unless VIDRA_TLS_MODE=external
-#   ipfs_reference_guard   dies when IPFS_REFERENCE_ENABLED cannot work as ruled
-#   vidra_compose_chain    sets COMPOSE=(...), EXTERNAL_POSTGRES, EXTERNAL_REDIS
+#   ipfs_reference_problem why IPFS_REFERENCE_ENABLED cannot work, or nothing
+#   vidra_compose_chain [refuse|warn]  sets COMPOSE=(...), EXTERNAL_POSTGRES, EXTERNAL_REDIS
 #   is_bundle_tree ROOT    exit 0 when ROOT was unpacked, not cloned
 #   bundle_manifest_get ROOT KEY [DEFAULT]   one value from vidra-bundle.manifest
 #   env_snapshot FILE ROOT keeps 10 timestamped generations of an env file
@@ -119,9 +119,9 @@ edge_profile() {
   esac
 }
 
-# ipfs_reference_guard — die unless the reference profile can work as ruled.
-# Called by vidra_compose_chain before it adds the overlay, so deploy, rollback,
-# restore, backup and compose.sh all refuse the same env file the same way.
+# ipfs_reference_problem — print why IPFS_REFERENCE_ENABLED cannot work as
+# ruled, or nothing. vidra_compose_chain decides what a finding stops (see its
+# GUARD MODE): deploy.sh and compose.sh refuse, the maintenance scripts warn.
 #
 # 1. IPFS_GATEWAY_URL must NOT be on this site's host. The profile serves
 #    verified playback at PUBLIC_BASE_URL/ipfs/*. A copy-mirror gateway on the
@@ -131,21 +131,28 @@ edge_profile() {
 #    first-frame times could never be measured. Compared by HOSTNAME, which is
 #    stricter than an origin match on purpose: an http:// gateway URL on this
 #    host is redirected by Caddy to https:// and lands on the same route.
+#    Percent-escapes, backslashes and non-ASCII are refused in BOTH URLs rather
+#    than normalised: those are where two parsers disagree about the host, and
+#    an env file has no reason to need them (write an IDN as its xn-- A-label).
 # 2. Caddy must be this deployment's edge. The gateway network is joined by
 #    Vidra's Caddy and nothing else; under VIDRA_TLS_MODE=external there is no
 #    Caddy in the project and the node would be reachable by no one.
-ipfs_reference_guard() {
+ipfs_reference_problem() {
   local rc=0
   if [ "$(env_get VIDRA_TLS_MODE acme)" = external ]; then
-    die "IPFS_REFERENCE_ENABLED=true needs Vidra's own Caddy (the /ipfs/* route lives there), but VIDRA_TLS_MODE=external runs none. Turn the reference profile off."
+    printf '%s' "IPFS_REFERENCE_ENABLED=true needs Vidra's own Caddy (the /ipfs/* route lives there), but VIDRA_TLS_MODE=external runs none. Turn the reference profile off."
+    return 0
   fi
   python3 - "$(env_get PUBLIC_BASE_URL '')" "$(env_get IPFS_GATEWAY_URL '')" <<'PY' || rc=$?
 import sys
 from urllib.parse import urlsplit
 
 def host(raw):
+    raw = raw.strip()
+    if not raw.isascii() or "%" in raw or "\\" in raw:
+        return None
     try:
-        parts = urlsplit(raw.strip())
+        parts = urlsplit(raw)
         if parts.scheme.lower() not in ("http", "https"):
             return None
         return (parts.hostname or "").rstrip(".").lower() or None
@@ -160,9 +167,9 @@ if gateway.strip() and host(gateway) in (None, host(public)):
 PY
   case "$rc" in
     0) ;;
-    2) die "IPFS_REFERENCE_ENABLED=true needs a valid http(s) PUBLIC_BASE_URL to check IPFS_GATEWAY_URL against." ;;
-    3) die "IPFS_REFERENCE_ENABLED=true refused: IPFS_GATEWAY_URL is on this site's host (or is not a valid http(s) URL). The reference profile serves /ipfs/* on PUBLIC_BASE_URL, so a copy-mirror gateway there would collide with it and verified playback could not be measured. Put the copy-mirror gateway on its own hostname, or turn the reference profile off." ;;
-    *) die "IPFS_REFERENCE_ENABLED=true: could not check IPFS_GATEWAY_URL (python3 exit $rc)." ;;
+    2) printf '%s' "IPFS_REFERENCE_ENABLED=true needs a plain-ASCII http(s) PUBLIC_BASE_URL (no %-escapes or backslashes) to check IPFS_GATEWAY_URL against." ;;
+    3) printf '%s' "IPFS_REFERENCE_ENABLED=true conflicts with IPFS_GATEWAY_URL: it is on this site's host, or is not a plain-ASCII http(s) URL (no %-escapes or backslashes). The reference profile serves /ipfs/* on PUBLIC_BASE_URL, so a copy-mirror gateway there would collide with it and verified playback could not be measured. Put the copy-mirror gateway on its own hostname, or turn the reference profile off." ;;
+    *) printf '%s' "IPFS_REFERENCE_ENABLED=true: could not check IPFS_GATEWAY_URL (python3 exit $rc)." ;;
   esac
 }
 
@@ -180,8 +187,19 @@ PY
 # service used to have no profile, so this is the same set of containers):
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml \
 #     --env-file "$ENV_FILE" --profile core --profile frontend --profile edge
+#
+# GUARD MODE, the optional first argument: `refuse` (the default) or `warn`. A
+# finding may only stop what it predicts. An unworkable reference-profile
+# setting predicts a broken /ipfs/* route, so deploy.sh and compose.sh (which
+# start or change the stack) refuse it. backup.sh, restore.sh, rollback.sh and
+# peertube-source-sync.sh pass `warn`: they print the finding and still build
+# the SAME chain, so they address the project as it is actually running.
 vidra_compose_chain() {
-  local profile seen_profiles=""
+  local profile seen_profiles="" guard_mode="${1:-refuse}" problem
+  case "$guard_mode" in
+    refuse|warn) ;;
+    *) die "vidra_compose_chain: guard mode must be refuse or warn, got '${guard_mode}'" ;;
+  esac
 
   COMPOSE=(docker compose
     -f docker-compose.yml
@@ -212,7 +230,11 @@ vidra_compose_chain() {
   # snippet, so the file without the profile would open a route to no node.
   local reference_profile=""
   if is_true "$(env_get IPFS_REFERENCE_ENABLED false)"; then
-    ipfs_reference_guard
+    problem="$(ipfs_reference_problem)"
+    if [ -n "$problem" ]; then
+      if [ "$guard_mode" = refuse ]; then die "$problem"; fi
+      log "WARNING: $problem (continuing: this script does not change the reference node; deploy.sh will refuse until it is fixed)"
+    fi
     COMPOSE+=(-f docker-compose.ipfs-reference.yml)
     reference_profile=ipfs-reference
   fi
