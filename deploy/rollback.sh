@@ -388,7 +388,7 @@ release_mapping_check "$REPO_ROOT" rollback \
 # command: it reads only the datastore and profile keys, which the tag rewrite
 # does not touch, and every compose call it builds reads the tags out of
 # $ENV_FILE when it runs, i.e. after the rewrite exactly as before.
-vidra_compose_chain
+vidra_compose_chain warn
 
 # THE PRIVACY-TIER GATE, on the TARGET core, BEFORE the env snapshot and
 # rewrite below, so a refusal — like every gate above — leaves $ENV_FILE and the

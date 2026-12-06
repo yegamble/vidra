@@ -82,7 +82,7 @@ PGUSER="$(env_get POSTGRES_USER vidra)"
 PGDB="$(env_get POSTGRES_DB vidra)"
 
 # Sets COMPOSE, EXTERNAL_POSTGRES and EXTERNAL_REDIS.
-vidra_compose_chain
+vidra_compose_chain warn
 
 # These knobs are documented in production.env, but used to be read only from
 # the process environment: a correctly configured timer could report success

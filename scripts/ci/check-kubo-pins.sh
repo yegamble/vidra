@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Fail when the Kubo version pins tracked in this repo disagree.
 #
-# Kubo is pinned independently in two pieces of tooling: the opt-in IPFS
-# manager runs the `ipfs/kubo:vX.Y.Z` image, and the reference node installs a
+# Kubo is pinned independently in three pieces of tooling: the opt-in IPFS
+# manager runs the `ipfs/kubo:vX.Y.Z` image, the `ipfs-reference` Compose
+# profile runs the same image pinned by digest, and the reference node installs a
 # `kubo-vX.Y.Z` binary whose init helper asserts `ipfs version X.Y.Z`. Each has
 # its own doc. Nothing tied them together, so bumping one left the others
 # behind and every lane stayed green: the manager would run one Kubo while the
@@ -33,6 +34,7 @@ V='[0-9]+\.[0-9]+\.[0-9]+'
 pins=(
   "deploy/ipfs-manager.py|IMAGE = 'ipfs/kubo:v${V}'"
   "deploy/IPFS-MANAGER.md|ipfs/kubo:v${V}"
+  "docker-compose.ipfs-reference.yml|image: ipfs/kubo:v${V}@sha256:[0-9a-f]{64}"
   "deploy/ipfs-reference/runtime/README.md|Kubo ${V}"
   "deploy/ipfs-reference/runtime/README.md|kubo-v${V}"
   "deploy/ipfs-reference/runtime/init-node.py|kubo-v${V}"
@@ -40,6 +42,16 @@ pins=(
   "deploy/ipfs-reference/runtime/init-node.py|Expected Kubo ${V}"
   "deploy/ipfs-reference/runtime/network-mode.py|kubo-v${V}"
   "deploy/ipfs-reference/runtime/vidra-reference-node.service|kubo-v${V}"
+)
+
+# The ipfs/kubo image is also pinned BY DIGEST in the Compose profile. A digest
+# names bytes, not a version, so bumping the tag and leaving the digest would
+# pass the version comparison while running the OLD image. Each digest is
+# recorded here against the version it was resolved for (the multi-arch index,
+# `docker buildx imagetools inspect ipfs/kubo:vX.Y.Z`); a bump must add a row.
+digest_file="docker-compose.ipfs-reference.yml"
+kubo_digests=(
+  "0.43.0 sha256:63f5502f7a01b82a675e45bae81b2f5dfa90248ec4a86cd0a58c218347e1f2d2"
 )
 
 found=""      # lines of "<version> <file>:<line>"
@@ -77,6 +89,16 @@ if [ "$(printf '%s\n' "$versions" | wc -l | tr -d ' ')" -ne 1 ]; then
   } >&2
   exit 1
 fi
+
+image=$(grep -oE "image: ipfs/kubo:v${V}@sha256:[0-9a-f]{64}" "$root/$digest_file" | head -n1)
+image_version=$(printf '%s' "$image" | grep -oE "$V")
+image_digest=${image##*@}
+want=""
+for pair in "${kubo_digests[@]}"; do
+  if [ "${pair%% *}" = "$image_version" ]; then want=${pair#* }; fi
+done
+[ -n "$want" ] || die "${digest_file} pins Kubo ${image_version} but no digest is recorded for that version in $(basename "$0")"
+[ "$image_digest" = "$want" ] || die "${digest_file} pins ipfs/kubo:v${image_version} at ${image_digest}, but the digest recorded for ${image_version} is ${want}: the tag and the digest name different images"
 
 files=$(printf '%s' "$found" | cut -d' ' -f2 | cut -d: -f1 | sort -u | wc -l | tr -d ' ')
 count=$(printf '%s' "$found" | wc -l | tr -d ' ')
