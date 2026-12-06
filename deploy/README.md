@@ -928,6 +928,18 @@ it as the owner, never as root (it refuses root). The same steps, with their
 reasoning, are in the docs under
 [Upgrade a bundle tree](https://vidra.yosef.app/docs/install/upgrading#upgrade-a-bundle-tree).
 
+**If `rtmps` was ever started from an older bundle, remove one directory
+first.** Bundles before the rtmps template shipped lacked
+`deploy/rtmps/nginx.conf.template`, so Docker created an empty DIRECTORY of
+that name (usually root-owned) when the service started. Unpacking a bundle
+that carries the real file over it can fail, by either path below. Stop
+`rtmps` and remove the directory before upgrading:
+
+```bash
+./deploy/compose.sh stop rtmps
+[ -d deploy/rtmps/nginx.conf.template ] && sudo rmdir deploy/rtmps/nginx.conf.template
+```
+
 The manual procedure below is the fallback: a tree whose copy of `pin-release.sh`
 predates this behaviour (unpack once by hand, and every later upgrade is the
 command above), or a host that cannot reach GitHub from the script.

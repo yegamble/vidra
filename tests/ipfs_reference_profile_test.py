@@ -564,12 +564,19 @@ class Bundle(unittest.TestCase):
                         continue
                     source = source[2:]
                     seen.append(source)
-                    if source not in tracked:
-                        continue
-                    with self.subTest(overlay=name, source=source):
-                        if source.count('/') == 1 and source.startswith('deploy/'):
-                            continue
-                        self.assertTrue(source in listed or f'copy_in {source}' in bundle, source)
+                    # `git ls-files` lists files only: a committed DIRECTORY
+                    # source is every tracked file under it, and each must ship.
+                    files = ([source] if source in tracked
+                             else sorted(p for p in tracked if p.startswith(source + '/')))
+                    for path in files:
+                        with self.subTest(overlay=name, source=source, file=path):
+                            if path.count('/') == 1 and path.startswith('deploy/'):
+                                continue
+                            # Anchored: a commented-out `# copy_in` ships nothing.
+                            self.assertTrue(
+                                path in listed
+                                or re.search(rf'(?m)^copy_in {re.escape(path)}$', bundle),
+                                path)
         self.assertIn('deploy/ipfs-reference/profile/001-reference-node.sh', seen)
         self.assertIn('deploy/rtmps/nginx.conf.template', seen)
         self.assertIn('deploy/rtmps-certs', seen)
