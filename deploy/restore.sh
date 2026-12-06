@@ -17,6 +17,11 @@
 #                             because the migrators run AFTER the database has
 #                             been dropped and reloaded, so the failure it
 #                             prevents is unrecoverable from the script's output.
+#   --ipfs-reference-archive F  with IPFS_REFERENCE_ENABLED=true, the reference
+#                             node archive to restore. Default: the one backup.sh
+#                             wrote with the dump (vidra-ipfs-reference-<stamp>
+#                             .tar.gz beside vidra-<stamp>.dump.gz). Missing or
+#                             unusable only WARNS; the database restore goes on.
 #
 # Accepts either a .dump or a .dump.gz produced by deploy/backup.sh or
 # deploy/deploy.sh (both write custom-format archives).
@@ -77,12 +82,14 @@ ALLOW_SCHEMA_MISMATCH=0
 REQUIRE_MEDIA_CONSISTENT=0
 RESTORE_MEDIA_TIMEOUT="${RESTORE_MEDIA_TIMEOUT:-24h}"
 DUMP=""
+KUBO_ARCHIVE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --yes|-y) FORCE=1 ;;
     --allow-schema-mismatch) ALLOW_SCHEMA_MISMATCH=1 ;;
     --require-media-consistent) REQUIRE_MEDIA_CONSISTENT=1 ;;
-    -h|--help) sed -n '2,47p' "$0"; exit 0 ;;
+    --ipfs-reference-archive) KUBO_ARCHIVE="${2:-}"; shift ;;
+    -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
     -*) die "unknown option: $1" ;;
     *)  DUMP="$1" ;;
   esac
@@ -445,6 +452,30 @@ log "checking that the pinned images can reach this dump's schema"
 preflight_schema "core"   migrate        schema_migrations       VIDRA_CORE_TAG
 preflight_schema "search" search-migrate vidra_search_migrations VIDRA_SEARCH_TAG
 
+# --- reference IPFS node archive (IPFS_REFERENCE_ENABLED=true only) ------------
+# Checked here, with the stack still serving, and put back just before `up -d`.
+# Only a WARNING when missing or unusable: the node's repo has nothing to do
+# with whether the database restore succeeds, so it may not stop it.
+KUBO_RESTORE=0
+if is_true "$(env_get IPFS_REFERENCE_ENABLED false)"; then
+  if [ -z "$KUBO_ARCHIVE" ]; then
+    case "$(basename "$DUMP")" in
+      vidra-[0-9]*.dump.gz|vidra-[0-9]*.dump)
+        KUBO_ARCHIVE="$(basename "$DUMP")"
+        KUBO_ARCHIVE="$(dirname "$DUMP")/vidra-ipfs-reference-${KUBO_ARCHIVE#vidra-}"
+        KUBO_ARCHIVE="${KUBO_ARCHIVE%.dump*}.tar.gz" ;;
+    esac
+  fi
+  if [ -z "$KUBO_ARCHIVE" ] || [ ! -f "$KUBO_ARCHIVE" ]; then
+    printf '[restore] WARNING: IPFS_REFERENCE_ENABLED=true but there is no reference node archive (%s). The node'"'"'s repo is NOT restored and keeps what its volume holds now; on a new host that is nothing, and the node starts with a NEW identity and no pins. The enroller that is meant to re-add pinned videos from the database ledger is not shipped yet, so nothing re-adds them today. Name an archive with --ipfs-reference-archive. Continuing with the database restore.\n' "${KUBO_ARCHIVE:-none derived from $(basename "$DUMP")}" >&2
+  elif ! KUBO_MEMBERS="$(tar -tzf "$KUBO_ARCHIVE")" || ! grep -qx 'ipfs/config' <<<"$KUBO_MEMBERS"; then
+    printf '[restore] WARNING: %s is unreadable or has no ipfs/config (the node identity), so the reference node repo is NOT restored and its volume is left as it is. Continuing with the database restore.\n' "$KUBO_ARCHIVE" >&2
+  else
+    KUBO_RESTORE=1
+    log "reference node archive $(basename "$KUBO_ARCHIVE") will be restored before start-up"
+  fi
+fi
+
 # --- stop everything holding a connection --------------------------------------
 # api is the obvious one. search is the easy one to forget: it shares this exact
 # database in the `search` schema, so leaving it up means it reconnects into a
@@ -664,9 +695,34 @@ EOF
     ;;
 esac
 
+# --- reference IPFS node repo ------------------------------------------------
+# The node is stopped and its volume REPLACED by the archive, through a
+# throwaway container of the node's own image (create makes the container and
+# volume on a new host). A failure warns and leaves the node stopped: the site
+# must still come up.
+if [ "$KUBO_RESTORE" -eq 1 ]; then
+  log "restoring the reference IPFS node repo from $(basename "$KUBO_ARCHIVE")"
+  "${COMPOSE[@]}" stop ipfs-reference-kubo
+  if "${COMPOSE[@]}" create ipfs-reference-kubo \
+    && KUBO_CID="$("${COMPOSE[@]}" ps -a -q ipfs-reference-kubo)" && [ -n "$KUBO_CID" ] \
+    && KUBO_IMAGE="$(docker inspect -f '{{.Image}}' "$KUBO_CID")" \
+    && docker run --rm -i --network none --user 1000:100 --volumes-from "$KUBO_CID" \
+      --entrypoint sh "$KUBO_IMAGE" -c 'find /data/ipfs -mindepth 1 -maxdepth 1 -exec rm -rf {} + && tar -xzf - -C /data' \
+      < "$KUBO_ARCHIVE"; then
+    log "reference node repo restored"
+  else
+    KUBO_RESTORE=0
+    printf '[restore] WARNING: restoring the reference node repo FAILED (output above); ipfs-reference-kubo stays stopped and its volume may be partly replaced. Do NOT re-run this script for it (that restores the database again); follow "Restoring the reference IPFS node" in deploy/README.md with %s.\n' "$KUBO_ARCHIVE" >&2
+  fi
+fi
+
 # --- back up ---------------------------------------------------------------
 log "starting api, search and frontend"
 "${COMPOSE[@]}" up -d --no-build api search frontend
+if [ "$KUBO_RESTORE" -eq 1 ]; then
+  "${COMPOSE[@]}" up -d --no-build ipfs-reference-kubo \
+    || printf '[restore] WARNING: ipfs-reference-kubo did not start (output above); the site is unaffected.\n' >&2
+fi
 
 log "waiting up to ${READY_TIMEOUT}s for http://127.0.0.1:${HTTP_PORT}/readyz"
 deadline=$(( $(date +%s) + READY_TIMEOUT ))

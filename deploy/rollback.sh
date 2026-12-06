@@ -58,6 +58,12 @@
 # --allow-unchecked-oidc-providers only accepts an uncheckable database or an
 # unknown target; it never accepts definite provider loss or policy fallback.
 #
+# With IPFS_REFERENCE_ENABLED=true it also REFUSES, until you pass
+# --allow-ipfs-reference-below-floor, a core older than
+# MIN_IPFS_REFERENCE_CORE_TAG (deploy/lib.sh): that core does not maintain the
+# reference node. Instances without the profile are never checked, and while
+# the floor is empty (no such core released yet) nobody is.
+#
 # WHAT THIS DOES NOT DO: it does not touch the database (the one exception is
 # the remap above, which runs only when asked for by name). That is deliberate and
 # it is only safe because of the release policy stated in deploy/README.md —
@@ -135,6 +141,7 @@ CORE_TAG=""; USER_TAG=""; SEARCH_TAG=""; BARE_TAG=""
 REMAP_INTERNAL=0; ALLOW_UNCHECKED_PRIVACY=0; ALLOW_UNCHECKED_WORD_LISTS=0
 ALLOW_OIDC_ENV_FALLBACK=0
 ALLOW_UNCHECKED_COMMENT_APPROVAL=0; ALLOW_UNCHECKED_OIDC_PROVIDERS=0
+ALLOW_IPFS_REFERENCE_BELOW_FLOOR=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --core)   CORE_TAG="${2:-}";   shift 2 ;;
@@ -146,13 +153,14 @@ while [ $# -gt 0 ]; do
     --allow-unchecked-comment-approval) ALLOW_UNCHECKED_COMMENT_APPROVAL=1; shift ;;
     --allow-unchecked-oidc-providers) ALLOW_UNCHECKED_OIDC_PROVIDERS=1; shift ;;
     --allow-oidc-env-fallback)      ALLOW_OIDC_ENV_FALLBACK=1; shift ;;
-    -h|--help) sed -n '2,60p' "$0"; exit 0 ;;
+    --allow-ipfs-reference-below-floor) ALLOW_IPFS_REFERENCE_BELOW_FLOOR=1; shift ;;
+    -h|--help) sed -n '2,66p' "$0"; exit 0 ;;
     -*) die "unknown option: $1" ;;
     *)  BARE_TAG="$1"; shift ;;
   esac
 done
 
-[ -n "$BARE_TAG$CORE_TAG$USER_TAG$SEARCH_TAG" ] || die "usage: $0 <tag>  |  $0 [--core T] [--user T] [--search T]   [--remap-internal-to-private] [--allow-unchecked-privacy-tier] [--allow-unchecked-word-lists] [--allow-unchecked-comment-approval] [--allow-unchecked-oidc-providers] [--allow-oidc-env-fallback]"
+[ -n "$BARE_TAG$CORE_TAG$USER_TAG$SEARCH_TAG" ] || die "usage: $0 <tag>  |  $0 [--core T] [--user T] [--search T]   [--remap-internal-to-private] [--allow-unchecked-privacy-tier] [--allow-unchecked-word-lists] [--allow-unchecked-comment-approval] [--allow-unchecked-oidc-providers] [--allow-oidc-env-fallback] [--allow-ipfs-reference-below-floor]"
 [ -f "$ENV_FILE" ] || die "env file not found: $ENV_FILE"
 
 # THE BARE TAG'S PAIRING. v0.7.4 and v0.7.5 re-released vidra-core alone, so
@@ -300,6 +308,30 @@ if [ -n "$BARE_TAG" ]; then
 fi
 require_embedded_migrate_tag VIDRA_CORE_TAG   "$CORE_TAG"
 require_embedded_migrate_tag VIDRA_SEARCH_TAG "$SEARCH_TAG"
+
+# THE REFERENCE-NODE FLOOR (MIN_IPFS_REFERENCE_CORE_TAG, deploy/lib.sh). It
+# predicts something only on an instance that turned the profile on, so it
+# never stops any other rollback; and it is a warning with an override, not a
+# hard gate, because an older core breaks the IPFS side, not the site. An empty
+# floor (no such core released yet) is not checked.
+ipfs_reference_floor_gate() {
+  local rc=0 finding
+  is_true "$(env_get IPFS_REFERENCE_ENABLED false)" || return 0
+  [ -n "$CORE_TAG" ] || return 0
+  if [ -z "${MIN_IPFS_REFERENCE_CORE_TAG:-}" ]; then
+    log "ipfs-reference check: MIN_IPFS_REFERENCE_CORE_TAG is unset (no core release with the reference enroller is recorded) — not checked"
+    return 0
+  fi
+  semver_ge "$CORE_TAG" "$MIN_IPFS_REFERENCE_CORE_TAG" || rc=$?
+  [ "$rc" -ne 0 ] || return 0
+  finding="IPFS_REFERENCE_ENABLED=true, and core ${CORE_TAG} is older than ${MIN_IPFS_REFERENCE_CORE_TAG}, the first core with the reference node's enroller and origin. That core runs neither, so nothing maintains the node while it runs: a video unpublished, made private or removed in that time is not withdrawn from it and stays readable at /ipfs/* until a newer core removes its blocks."
+  if [ "$ALLOW_IPFS_REFERENCE_BELOW_FLOOR" -eq 1 ]; then
+    log "WARNING: ${finding} --allow-ipfs-reference-below-floor was given, so this rollback proceeds."
+    return 0
+  fi
+  die "WARNING: ${finding} Refusing without an explicit override: set IPFS_REFERENCE_ENABLED=false in ${ENV_FILE} first (the /ipfs/* route closes when Caddy is recreated), or re-run with --allow-ipfs-reference-below-floor. Nothing was changed: ${ENV_FILE} was NOT rewritten."
+}
+ipfs_reference_floor_gate
 
 # Same key, same default as deploy/lib.sh's edge_profile() and deploy.sh's
 # pre-flight. `external` means the operator's own proxy terminates TLS and this

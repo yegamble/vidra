@@ -1989,6 +1989,25 @@ database) and asks each pinned image what it embeds:
 already know what the migrator will do — for example restoring a dirty dump you
 intend to repair with `migrate force` afterwards.
 
+### Restoring the reference IPFS node; rolling back
+
+`restore.sh` puts back the archive written with the dump
+(`vidra-<UTC>.dump.gz` pairs with `vidra-ipfs-reference-<UTC>.tar.gz`), or
+the one named by `--ipfs-reference-archive`, just before start-up. A missing
+or unusable archive only warns. The node then keeps what its volume holds;
+on a new host it starts with a new identity and nothing pinned. Nothing
+re-adds pinned videos from the database today: the enroller meant to do it
+is not shipped yet. If the node step fails after the database is restored,
+do not re-run `restore.sh`. Repeat the step by hand instead:
+`./deploy/compose.sh stop ipfs-reference-kubo`, then
+`docker run --rm -i --network none --user 1000:100 --volumes-from <kubo container> --entrypoint sh <its image> -c 'find /data/ipfs -mindepth 1 -maxdepth 1 -exec rm -rf {} + && tar -xzf - -C /data' < <archive>`,
+then `./deploy/compose.sh up -d --no-build ipfs-reference-kubo`.
+
+With the profile on, `rollback.sh` refuses a core older than
+`MIN_IPFS_REFERENCE_CORE_TAG` (`deploy/lib.sh`) unless you pass
+`--allow-ipfs-reference-below-floor`. The floor is empty until a core release
+ships the enroller, and an empty floor is not checked.
+
 ### S3-canonical deployments
 
 `STORAGE_BACKEND=s3` is the production default, and it moves one job off this
