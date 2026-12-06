@@ -245,6 +245,27 @@ CATALOGUE = {
     # A restore must preserve the legal text, its public address, menu and edit revision.
     'site_pages': (191, ()),
     'retained_upload_recoveries': (195, ()),
+    # 0198. The only proof an account was closed BY ITS OWNER, and so may be
+    # reopened by its owner. Losing a row locks that owner out until an admin
+    # acts; a row a restore invented would let a suspended account back in.
+    'user_self_deactivations': (198, ()),
+    # 0200. The verified-IPFS ledger: which roots the reference node holds and
+    # which bucket objects the origin may serve for them. A deleted video's pin
+    # row is what the withdrawal sweep finds its blocks by, so a lost row is
+    # blocks nobody removes. Whole rows, counters included (the daily ceiling
+    # must survive a restore): only the enroller and the origin write these, and
+    # neither is a service of the compose stack this release ships. Quiesce both
+    # across the comparison on a host that runs them.
+    'ipfs_reference_pins': (200, ()),
+    'ipfs_reference_objects': (200, ()),
+    'ipfs_reference_budget_days': (200, ()),
+    # 0201. The hold-back clock, owned by a trigger on videos: it moves only
+    # when a video's privacy or state does, never unattended. A lost row is a
+    # public video that is never offered for enrolment until it changes again.
+    'video_public_since': (201, ()),
+    # 0206. The enroller's fencing token, one row. Only a new lock holder bumps
+    # it, so it is still while no enroller runs (see 0200 above).
+    'ipfs_reference_enroll_epoch': (206, ()),
 }
 
 # BYTEA is hex-encoded by to_jsonb. Aggregating a 512MiB frozen snapshot can
@@ -353,6 +374,17 @@ TABLES_ADDED = {
     195: ('retained_upload_recoveries',),  # Retained original, creator, visibility and rescan outcome.
     196: (),  # Changes the purpose and filename checks on existing upload sessions.
     197: (),  # Adds an ordering flag and a pending-row index to the existing search outbox.
+    # 0198-0206 read at core 6fe8e233 (v0.7.45). This records SQL review, not a
+    # recovery drill.
+    198: ('user_self_deactivations',),
+    199: (),  # Widens the QoE delivery-source CHECK with 'ipfs-verified'.
+    200: ('ipfs_reference_pins', 'ipfs_reference_objects', 'ipfs_reference_budget_days'),
+    201: ('video_public_since',),  # Plus its backfill and the trigger on videos that owns it.
+    202: (),  # Lets a ledger object carry no content hash.
+    203: (),  # Creates the NOLOGIN group role for the reference origin and its grants.
+    204: (),  # Adds the origin's add-only budget function and narrows the 0203 grants.
+    205: (),  # Widens the process-heartbeat role CHECK with 'ipfs-reference-enroll'.
+    206: ('ipfs_reference_enroll_epoch',),
 }
 CATALOGUE_AUDITED_THROUGH = max(TABLES_ADDED)
 # Receiver authority is not disposable inbox/cache state. Compare whole rows:
