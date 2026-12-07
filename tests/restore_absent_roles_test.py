@@ -29,6 +29,10 @@ ROLE = 'vidra_native_reference_reader'
 TOC = ('3800; 1259 16390 TABLE public videos vidra\n'
        '3831; 0 0 ACL - SCHEMA public pg_database_owner\n'
        '3832; 0 0 ACL public TABLE ipfs_public_reference_videos vidra\n')
+ORIGIN = 'vidra_ipfs_reference_origin'
+ORIGIN_ACL_SQL = (f'GRANT USAGE ON SCHEMA public TO {ORIGIN};\n'
+                  f'GRANT SELECT ON TABLE public.ipfs_public_reference_videos TO {ORIGIN};\n'
+                  f'GRANT SELECT ON TABLE public.ipfs_public_reference_videos TO {ROLE};\n')
 ACL_SQL = (f'GRANT USAGE ON SCHEMA public TO {ROLE};\n'
            f'GRANT SELECT ON TABLE public.ipfs_public_reference_videos TO {ROLE};\n'
            'GRANT SELECT ON TABLE public.ipfs_public_reference_videos TO other_reader;\n')
@@ -54,7 +58,8 @@ import json,os,sys
 a=sys.argv[1:]
 E=os.environ
 with open(E['CALLS'],'a') as f: f.write(json.dumps(a)+'\\n')
-missing=set(E.get('MISSING_ROLES','').split())
+created=set(open(E['CREATED']).read().split()) if os.path.exists(E['CREATED']) else set()
+missing=set(E.get('MISSING_ROLES','').split())-created
 if a[:2]==['compose','version']: print('2.24.0')
 elif a[-3:]==['ps','-q','postgres']: print('synthetic-postgres')
 elif a[-2:]==['migrate','embedded-max']: print('188')
@@ -66,6 +71,12 @@ elif a[0]=='exec' and 'pg_restore' in a and '-d' in a:
  if '--no-acl' in a: sys.exit(int(E.get('MAIN_EXIT','0')))
  # The real pg_restore applies every grant itself and exits 1 on a missing grantee.
  if missing: sys.stderr.write('pg_restore: error: could not execute query: ERROR:  role "%s" does not exist\\n' % sorted(missing)[0]); sys.exit(1)
+elif a[0]=='exec' and 'psql' in a and '-c' in a:
+ # The role-creating DO block: the role exists afterwards unless creation is refused.
+ if E.get('CREATE_ROLE_EXIT'): sys.stderr.write('ERROR:  permission denied to create role\\n'); sys.exit(int(E['CREATE_ROLE_EXIT']))
+ sql=a[a.index('-c')+1]
+ if 'CREATE ROLE ' in sql:
+  with open(E['CREATED'],'a') as f: f.write(sql.split('CREATE ROLE ')[1].split()[0]+'\\n')
 elif a[0]=='exec' and 'psql' in a:
  for n,line in enumerate(sys.stdin.read().splitlines(),1):
   role=line.rstrip(';').split(' TO ')[-1]
@@ -84,7 +95,7 @@ else: raise SystemExit('unexpected docker invocation: '+repr(a))
         self.env = {**os.environ, 'PATH': str(self.root / 'bin') + ':' + os.environ['PATH'],
                     'CALLS': str(self.calls), 'ENV_FILE': 'env/production.env',
                     'VIDRA_EXTERNAL_POSTGRES': 'false', 'VIDRA_EXTERNAL_REDIS': 'false',
-                    'TOC': TOC, 'ACL_SQL': ACL_SQL}
+                    'TOC': TOC, 'ACL_SQL': ACL_SQL, 'CREATED': str(self.root / 'created-roles')}
 
     def restore(self, **env):
         return subprocess.run(['bash', 'deploy/restore.sh', '--yes', 'synthetic.dump'],
@@ -93,10 +104,12 @@ else: raise SystemExit('unexpected docker invocation: '+repr(a))
 
     def calls_matching(self, *words):
         """Indexes of recorded docker calls. 'GRANTS' is the privileges psql
-        (the major guard also runs psql, with -c); 'MIGRATE' is the post-reload
+        (the major guard also runs psql, with -c); 'CREATE_ROLE' is the
+        origin group role's DO block; 'MIGRATE' is the post-reload
         migrator run (the preflight's `migrate embedded-max` is not)."""
         calls = [json.loads(s) for s in self.calls.read_text().splitlines()]
         special = {'GRANTS': lambda a: 'psql' in a and '-c' not in a,
+                   'CREATE_ROLE': lambda a: 'psql' in a and '-c' in a and 'CREATE ROLE' in a[-1],
                    'MIGRATE': lambda a: a[-1] == 'migrate'}
         return [i for i, a in enumerate(calls)
                 if all(special[w](a) if w in special else w in a for w in words)]
@@ -114,6 +127,33 @@ else: raise SystemExit('unexpected docker invocation: '+repr(a))
         self.assertLess(main, grants)
         self.assertLess(grants, migrate)
         self.assertTrue(self.calls_matching('up'))
+
+    def test_the_migration_owned_origin_group_role_is_created_before_its_grants(self):
+        # vidra-core 0203 creates this role; a dump at 203+ carries its grants
+        # and the migrators no-op, so on a new cluster nothing else restores them.
+        run = self.restore(MISSING_ROLES=f'{ORIGIN} {ROLE}', ACL_SQL=ORIGIN_ACL_SQL)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        [create] = self.calls_matching('CREATE_ROLE')
+        [grants] = self.calls_matching('GRANTS')
+        self.assertLess(create, grants)
+        sql = json.loads(self.calls.read_text().splitlines()[create])[-1]
+        self.assertIn(f'CREATE ROLE {ORIGIN} NOLOGIN NOINHERIT', sql)
+        self.assertIn('IF NOT EXISTS', sql)
+        # Only the operator-provisioned reader is still reported missing.
+        [warning] = [line for line in run.stderr.splitlines() if 'do not exist on this cluster' in line]
+        self.assertIn(f'cluster: {ROLE} \u2014', warning)
+
+    def test_no_role_is_created_for_a_dump_that_does_not_grant_to_the_origin(self):
+        run = self.restore(MISSING_ROLES=ROLE)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertFalse(self.calls_matching('CREATE_ROLE'))
+
+    def test_a_refused_role_creation_warns_and_the_restore_still_completes(self):
+        run = self.restore(MISSING_ROLES=ORIGIN, ACL_SQL=ORIGIN_ACL_SQL, CREATE_ROLE_EXIT='3')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(f'could not create the group role {ORIGIN}', run.stderr)
+        self.assertIn(f'cluster: {ORIGIN} \u2014', run.stderr)
+        self.assertIn('restore complete', run.stdout)
 
     def test_grants_run_statement_by_statement_not_as_one_transaction(self):
         # A pg_restore ACL entry is ONE query: its first failing GRANT discards
