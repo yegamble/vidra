@@ -2,7 +2,7 @@
 # external PDS. Only Caddy shares the dedicated PDS network.
 services:
   pds:
-    image: ghcr.io/bluesky-social/pds:0.4@sha256:b7dcc38b5ec26d03c096c90d4385c4b29c4fdd22daf3b0b36e159f61a81d55c0
+    image: ghcr.io/bluesky-social/pds:0.4@sha256:56a265473c54e76aa69902f73a6ec6eb44d90b49a40526a725bcf69ec3e22f93
     restart: unless-stopped
     env_file:
       - ./env/atproto-pds.env
