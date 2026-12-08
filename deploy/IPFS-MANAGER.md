@@ -8,7 +8,7 @@ uid/gid 10001. The host daemon verifies Linux peer credentials. The Docker
 socket is never mounted into those application containers.
 
 Enable this only on a Linux/systemd Docker host whose public node uses the
-reference `ipfs/kubo:v0.43.0` image and local `ipfs_data` volume. Configure
+reference `ipfs/kubo:v0.43.2` image and local `ipfs_data` volume. Configure
 `IPFS_MANAGED_NODE=true` and the authorized public
 `IPFS_GATEWAY_URL=https://ipfs.your-domain.example` in the production env. On first
 adoption, run these with `IPFS_ENABLED=false`; save the paused policy described

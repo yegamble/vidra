@@ -167,7 +167,7 @@ class RepositoryTests(unittest.TestCase):
         model = manager.compose_model('vidra', 'vidra_ipfs_data', 'vidra_default', 4001, 5001, 9090)
         self.assertEqual(set(model['services']), {'ipfs'})
         node = model['services']['ipfs']
-        self.assertEqual(node['image'], 'ipfs/kubo:v0.43.0')
+        self.assertEqual(node['image'], 'ipfs/kubo:v0.43.2')
         self.assertEqual(node['restart'], 'unless-stopped')
         self.assertNotIn('docker.sock', json.dumps(model))
         self.assertIn('127.0.0.1:5001:5001', node['ports'])
