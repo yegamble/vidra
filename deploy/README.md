@@ -2318,7 +2318,7 @@ snapshot instead. If media matters more than that, the answer is
   Deliberately **not** edge-routed — `deploy/Caddyfile` proxies a root-path
   allow-list and this is not on it — so it is host-local only:
   `curl -s http://127.0.0.1:${HTTP_PORT}/schemaz`.
-- `GET /version` **is** edge-routed, and from the release after v0.7.49 it
+- `GET /version` **is** edge-routed, and from v0.7.50 it
   answers with every field empty when General → Branding → "Hide software name"
   is on (the instance document's `software` block is emptied and NodeInfo reports
   a placeholder for the same reason: the toggle used to hide the name on pages
