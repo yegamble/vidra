@@ -2318,6 +2318,18 @@ snapshot instead. If media matters more than that, the answer is
   Deliberately **not** edge-routed — `deploy/Caddyfile` proxies a root-path
   allow-list and this is not on it — so it is host-local only:
   `curl -s http://127.0.0.1:${HTTP_PORT}/schemaz`.
+- `GET /version` **is** edge-routed, and from the release after v0.7.49 it
+  answers with every field empty when General → Branding → "Hide software name"
+  is on (the instance document's `software` block is emptied and NodeInfo reports
+  a placeholder for the same reason: the toggle used to hide the name on pages
+  while these documents went on publishing name, version and commit to anyone).
+  So an external "did the deploy land" probe that reads `/version` through the
+  edge tells you nothing on a white-labelled instance — read `/schemaz` on
+  loopback, or the admin system page. The release-acceptance and rehearsal
+  harnesses (`tests/release_acceptance.py`, `tests/peertube-release-acceptance.mjs`,
+  `tests/b2_migration_rehearsal.py`) compare the edge's `/version` to the release
+  under test; they run against a fresh host where the toggle is off, and will
+  fail with a version mismatch if pointed at one where it is on.
 - The **frontend** container has its own `/healthz` (`app/healthz/route.ts`),
   reachable only inside the container — the edge routes `/healthz` to the api. It is
   what `docker-compose.prod.yml`'s healthcheck probes, because a `/` render awaits
