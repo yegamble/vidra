@@ -15,6 +15,7 @@ stack plus a production overlay, behind Caddy for TLS.
 | [`make-bundle.sh`](./make-bundle.sh) | **Release-time, not host-time.** Assembles `vidra-bundle_<tag>.tar.gz`: this deployment tree plus the six files a deploy needs out of vidra-core, at the same relative paths a checkout has them. Deterministic; `install.sh` unpacks it instead of cloning. |
 | [`rollback.sh`](./rollback.sh) | Rewrite the image tags, pull, restart, re-probe. |
 | [Large upload processing](./UPLOAD-NORMALIZER.md) | Verify and install the private host processor, qualify 20 GiB resumable uploads and rehearse recovery. |
+| [Direct S3 uploads](./S3-DIRECT-UPLOADS.md) | Qualify browser uploads to a private bucket and drain active sessions before rollback. |
 | [`backup.sh`](./backup.sh) | `pg_dump -Fc` → gzip → **config archive** → optional off-site → retention → success marker. |
 | [Snapshot console](./SNAPSHOT-CONSOLE.md) | Browse backup dates, create an install snapshot, preview a rollback or retire a recovery point in a private browser session. |
 | [`restore.sh`](./restore.sh) | **Destructive.** Drop, recreate, `pg_restore -j4`, migrate, re-probe. |
