@@ -1,0 +1,7 @@
+Each one-shot ran isolated (`docker run --rm --network none --platform linux/amd64`) by amd64 platform digest, under emulation on an arm64 workstation, 2026-12-19T08:11:48Z.
+
+vidra-core@sha256:22db443db9046d4fae4f46a85500d983c23387013ec581f41168290f89dfae36 migrate embedded-max
+208
+
+vidra-search@sha256:35aac5d39d1e884766ebce1bf53b60cf8a20b09fa772bdd4f2e17d04ce85dfcb migrate embedded-max
+21
