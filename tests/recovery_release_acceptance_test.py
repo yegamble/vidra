@@ -226,7 +226,7 @@ class SchemaShapeTest(unittest.TestCase):
     """
 
     def test_the_shape_key_cannot_collide_with_a_catalogued_table(self):
-        # Table names are [a-z_]+, so a key with a dot is unreachable as one.
+        # Table names cannot contain dots, so this key cannot collide with one.
         self.assertNotIn(recovery.SCHEMA_SHAPE, recovery.CATALOGUE)
         self.assertIn('.', recovery.SCHEMA_SHAPE)
 
@@ -495,6 +495,23 @@ class ActorKeyCatalogueTest(unittest.TestCase):
 
 
 class RecentCatalogueTest(unittest.TestCase):
+    def test_missing_history_recovery_table_is_named_before_hashing(self):
+        for table in ('e2ee_recovery', 'e2ee_recovery_items'):
+            with self.subTest(table=table):
+                missing = 'public.' + table
+                run = FakeRun(present=[name for name in FakeRun().relations(208) if name != missing])
+                with self.assertRaises(ValueError) as error:
+                    recovery.fingerprint(run, 208, 18)
+                self.assertTrue(str(error.exception).endswith('does not have: ' + missing))
+                self.assertEqual(len(run.queries), 1)
+
+    def test_recovery_identifiers_allow_digits_only_after_the_first_character(self):
+        for invalid in ('2ee', 'e2ee.items', 'e2ee;', 'e2ee items'):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    recovery.fingerprint_sql(invalid)
+                self.assertEqual(recovery.present_tables('public.' + invalid), [])
+
     def test_producer_authority_and_frozen_payloads_follow_the_candidate_schema(self):
         authority = {'search_catalog_epochs', 'search_catalog_state', 'search_catalog_dirty'}
         payloads = {'search_catalog_snapshots', 'search_catalog_pages'}
@@ -1183,7 +1200,7 @@ class ReferenceViewRecoveryTest(unittest.TestCase):
                     snapshot(195, {**replies, name: ''})
 
 
-class ProcessedUploadRecoveryTest(unittest.TestCase):
+class RecentSchemaSnapshotTest(unittest.TestCase):
     def snapshot(self, version=196, changed=None, value=''):
         run = CatalogProgramRecoveryTest.run_with(self, CatalogErrorEvidenceRecoveryTest.objects())
         sql = run.sql
@@ -1197,6 +1214,16 @@ class ProcessedUploadRecoveryTest(unittest.TestCase):
 
         with mock.patch.object(run, 'sql', side_effect=respond):
             return recovery.fingerprint(run, version, 18)
+
+    def test_history_recovery_compares_whole_encrypted_rows_from_207(self):
+        older, enrolled, current = (self.snapshot(version) for version in (206, 207, 208))
+        for table in ('e2ee_recovery', 'e2ee_recovery_items'):
+            with self.subTest(table=table):
+                self.assertNotIn(table, older)
+                self.assertIn(table, enrolled)
+                query = recovery.fingerprint_sql(table, digest_rows=True)
+                changed = self.snapshot(208, changed=query, value='1|' + 'a' * 32)
+                self.assertEqual(recovery.differing(current, changed), [table])
 
     def test_each_guard_must_exist_and_keep_its_validated_definition(self):
         before = self.snapshot()

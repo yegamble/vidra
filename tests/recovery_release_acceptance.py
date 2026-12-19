@@ -268,12 +268,17 @@ CATALOGUE = {
     # 0206. The enroller's fencing token, one row. Only a new lock holder bumps
     # it, so it is still while no enroller runs (see 0200 above).
     'ipfs_reference_enroll_epoch': (206, ()),
+    # 0207. Restoring the enrollment archive alone loses messages received
+    # since enrollment. Compare both encrypted payloads with writers quiet.
+    'e2ee_recovery': (207, ()),
+    'e2ee_recovery_items': (207, ()),
 }
 
 # BYTEA is hex-encoded by to_jsonb. Aggregating a 512MiB frozen snapshot can
 # therefore exceed PostgreSQL's 1GiB text limit. Hash each COMPLETE row first,
 # then aggregate its bounded digest; no payload or column is omitted.
-DIGEST_ROW_TABLES = {'search_catalog_snapshots', 'search_catalog_pages'}
+DIGEST_ROW_TABLES = {'search_catalog_snapshots', 'search_catalog_pages',
+                     'e2ee_recovery', 'e2ee_recovery_items'}
 
 # Columns holding a credential sealed under the MFA KEK chain (mail/OIDC) or
 # FEDERATION_KEY_KEK (actor keys in production), as
@@ -387,6 +392,9 @@ TABLES_ADDED = {
     204: (),  # Adds the origin's add-only budget function and narrows the 0203 grants.
     205: (),  # Widens the process-heartbeat role CHECK with 'ipfs-reference-enroll'.
     206: ('ipfs_reference_enroll_epoch',),
+    # 0207-0208 reviewed at core 29e923fd (v0.7.51).
+    207: ('e2ee_recovery', 'e2ee_recovery_items'),
+    208: (),  # Adds s3_upload_id and s3_checksum to existing upload_sessions.
 }
 CATALOGUE_AUDITED_THROUGH = max(TABLES_ADDED)
 # Receiver authority is not disposable inbox/cache state. Compare whole rows:
@@ -399,7 +407,7 @@ SEARCH_TABLES_ADDED = {
     21: (),  # Adds the bounded canonical-byte ledger to catalog_snapshots.
 }
 SEARCH_AUDITED_THROUGH = max(SEARCH_TABLES_ADDED)
-IDENTIFIER = re.compile(r'[a-z_]+')
+IDENTIFIER = re.compile(r'[a-z_][a-z0-9_]*')
 
 
 def load_candidate(baseline):
@@ -599,7 +607,7 @@ def missing_tables(expected, present):
     return sorted(set(expected) - set(present))
 
 
-PRESENT_ROW = re.compile(r'[a-z_]+\.[a-z_]+')
+PRESENT_ROW = re.compile(rf'{IDENTIFIER.pattern}\.{IDENTIFIER.pattern}')
 
 
 def present_tables(output):
