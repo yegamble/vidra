@@ -103,7 +103,8 @@ Status vocabulary: **open — awaiting merge** (PR open, not on `main`),
 
 ### C1 — anonymous feed: build the response body once per cache window
 
-- **Repo / branch:** vidra-core `perf/anon-feed-encoded-response`.
+- **Repo / PR:** vidra-core,
+  [yegamble/vidra-core#41](https://github.com/yegamble/vidra-core/pull/41).
 - **Hypothesis (from the profile above):** the rows of the anonymous feed were
   already shared for 15 s, yet every request re-ran the poster-version query and
   re-encoded the same 18 KB document — ~60% of api CPU on the hottest route.
@@ -132,11 +133,11 @@ Status vocabulary: **open — awaiting merge** (PR open, not on `main`),
 
   **~3–4x against the quiet baseline, ~5–10x within the same window.** A clean
   re-run is owed (see Open questions) before one number is quoted.
-- **Status:** open — awaiting merge.
+- **Status:** merged (`4bdbe06`).
 
 ### C2 — recommendations: incremental MMR
 
-- **Repo / PR:** vidra-search `perf/mmr-incremental`,
+- **Repo / PR:** vidra-search,
   [yegamble/vidra-search#120](https://github.com/yegamble/vidra-search/pull/120).
 - **Hypothesis:** `ranking.MMR` recomputed every remaining candidate's
   similarity against every selected doc each round — O(n·k²) — and is called
@@ -158,11 +159,12 @@ Status vocabulary: **open — awaiting merge** (PR open, not on `main`),
 - **Scope caveat:** only `advanced` recommendation mode reaches this; the
   default `simple` mode does not. End-to-end home/related latency in advanced
   mode was not measured here.
-- **Status:** open — awaiting merge. `make ci` green locally.
+- **Status:** merged (`387c088`).
 
 ### C3 — channel listings: image flags once per page
 
-- **Repo / branch:** vidra-core `perf/batch-channel-image-flags`.
+- **Repo / PR:** vidra-core,
+  [yegamble/vidra-core#42](https://github.com/yegamble/vidra-core/pull/42).
 - **Hypothesis:** `channelViewFor` ran `GetChannelImage` twice per channel —
   30 statements for the 15-row FOLLOWING list every signed-in page load asks for.
 - **Change:** `ListChannelImageKinds` (`channel_id = ANY($1)`) answers both
@@ -181,10 +183,217 @@ Status vocabulary: **open — awaiting merge** (PR open, not on `main`),
 
   **~1.8x at the sidebar's page size, ~3.4x at limit=100.** Statements per
   request: 32 → 3 at limit 15.
+- **Status:** merged (`f9e5d5f`).
+
+### C4 — signed-in home feed: statements that stop at the page
+
+- **Repo / PR:** vidra-core,
+  [yegamble/vidra-core#43](https://github.com/yegamble/vidra-core/pull/43).
+- **Hypothesis:** the anonymous feed already had statements that stop at the
+  page; a signed-in viewer fell back to `ListPublicVideosSorted`, which builds
+  and sorts every listed row (1,011 ms mean in the baseline table).
+- **Change:** `ListPublicVideosRecentViewer` merges the public ordering index
+  with a new partial one for internal videos and stops at LIMIT;
+  `ListPublicVideosRankedViewer` picks the page on narrow rows and hydrates by
+  primary key; `CountPublicVideosViewer` counts listed rows from an index and
+  subtracts the excluded ones. Migration 0209 adds three small partial indexes.
+  Scope `all` and any tag/category/language filter keep the general statement.
+- **Equivalence:** `TestListPublicMatchesTheGeneralStatement` now runs every
+  page shape for the signed-in request against the general statement, with a
+  viewer who mutes, blocks and has a per-flag policy (a nil-viewer mutation
+  fails it in 40 places). Old and new binaries returned identical bodies for
+  recent, recent offset 240, trending, popular offset 48 and name.
+- **Measured** (c=8, 8 s, binaries on the same database, box shared with
+  other load):
+
+  | signed-in `GET /videos?limit=24` | req/s | p50 | p99 |
+  |---|---:|---:|---:|
+  | recent, before | 3.2 | 2.14 s | 3.74 s |
+  | recent, after | 66.5 | 113 ms | 208 ms |
+  | trending, before | 2.1 | 4.16 s | 4.87 s |
+  | trending, after | 7.7 | 983 ms | 1.74 s |
+
+  **~21x on recent, ~3.7x on trending.** Statement level (min of 5, shared
+  box): recent 497 → 2.2 ms, count 77 → 20 ms, trending 1,335 → 214 ms.
+- **What is left:** the count is now most of a recent page (an index-only
+  scan of every listed row); the ranked sorts still read every listed row.
+- **Status:** merged (`4e6b62b`).
+
+### C5 — comment threads: a page no longer sorts the thread
+
+- **Repo / PR:** vidra-core,
+  [yegamble/vidra-core#44](https://github.com/yegamble/vidra-core/pull/44).
+- **Hypothesis:** "pinned first, then newest" as one sort key forces a sort of
+  the whole thread; signed in, each row was also checked against the viewer's
+  mutes one by one.
+- **Change:** the pin (at most one row) is read by key; the rest comes off the
+  existing `(video_id, created_at)` index and stops at the page, limit/offset
+  shifted by whether the pin is visible. Mutes/blocks are hashed sets. No
+  index, parameter or row-shape change.
+- **Equivalence:** `TestCommentPageMatchesTheReferenceStatement` keeps the
+  previous SQL as the reference: 8 pin kinds × 3 viewers × reviewer flag × 10
+  offsets × 6 limits on a thread with tied timestamps (a pin-shift mutation
+  fails it 108 times). Bodies identical between binaries at offsets 0, 20, 1000.
+- **Measured** (50,510-comment thread, c=8, 8 s, shared box):
+
+  | `GET /videos/{id}/comments?limit=20` | req/s | p50 | p99 |
+  |---|---:|---:|---:|
+  | anonymous, before | 15.0 | 551 ms | 801 ms |
+  | anonymous, after | 154 | 51 ms | 81 ms |
+  | signed in, before | 8.4 | 947 ms | 1.19 s |
+  | signed in, after | 112 | 72 ms | 106 ms |
+
+  **~10x anonymous, ~13x signed in.** The list statement alone went 159 → 0.7
+  ms; the count (11–16 ms, still visits the thread) is now the floor.
+- **Regression accepted:** a 5–12 comment thread lists ~0.3 ms slower.
+- **Status:** merged (`5c4179a`).
+
+### C6 — channel page and related-videos fallback
+
+- **Repo / PR:** vidra-core,
+  [yegamble/vidra-core#45](https://github.com/yegamble/vidra-core/pull/45).
+- **Hypothesis:** both statements rank every candidate to keep a handful: the
+  channel page sorts the channel; the related fallback ranks channel ∪ category
+  and probes all of `video_files`.
+- **Change:** channel page: one plain-ORDER-BY branch per sort direction over
+  a new `(channel_id, publication order, id)` index (migration 0210, 20 MB on a
+  98 MB table). Related fallback: top N of the channel, and the category only
+  for what is missing.
+- **Equivalence:** `TestChannelAndRelatedListsMatchTheReferenceStatements`
+  keeps both previous statements as references (mutations: 225 and 164
+  failures). Bodies identical between binaries for five request shapes.
+- **Measured** (anonymous, c=8, 8 s, shared box):
+
+  | request | before req/s (p50) | after req/s (p50) |
+  |---|---:|---:|
+  | channel page, 10,655-video channel | 21 (401 ms) | 269 (28 ms) |
+  | related rail, channel fills it | 6.2 (1.25 s) | 430 (18 ms) |
+  | related rail, filled from a ~30k-video category | 6.4 (1.22 s) | 17 (437 ms) |
+
+  **~13x, ~69x and ~2.7x.**
+- **Not solved:** the category fill stays proportional to the category.
+  Views live in another table, so no index gives "top by views in a category";
+  bounding it needs a product decision (rank the fill by recency, or
+  denormalise views).
 - **Status:** open — awaiting merge.
+
+### C7 — subscriptions feed: pick the page, then build the cards
+
+- **Repo / PR:** vidra-core,
+  [yegamble/vidra-core#46](https://github.com/yegamble/vidra-core/pull/46).
+- **Hypothesis:** every video of every followed channel was built with its
+  card joins before the sort.
+- **Change:** the page is chosen on `(id, remote, listed_at)`; card data is
+  joined for the page only. Predicates unchanged, local and remote halves.
+- **Equivalence:** `TestSubscriptionFeedMatchesTheReferenceStatement` (7 pages
+  × `local_only`, local and remote follows incl. pending, muted instance,
+  blocked remote video; a tiebreak mutation fails it 8 times). Bodies identical
+  between binaries at offsets 0, 240, 5000.
+- **Measured** (viewer with 219 follows / 7,005 rows, c=8, 8 s, shared box):
+  4.7 → 110 req/s, p50 1.45 s → 71 ms, p99 2.60 s → 134 ms. **~23x.**
+- **Not solved:** it still reads every listed video of the followed channels
+  to pick the page; C6's index could bound it in a follow-up.
+- **Status:** merged (`f7e9b9a`).
+
+## Combined result (baseline binary vs C1 + C3–C7, one session)
+
+Both binaries on the same database (migrations 0209/0210 applied, so the
+"before" column already benefits from the new indexes where its statements
+can use them), run back to back, c=8, 8 s per route, warm buffers. C2 lives
+in vidra-search and is not in this table.
+
+| Route | before req/s | after req/s | before p50 / p99 | after p50 / p99 | ratio |
+|---|---:|---:|---:|---:|---:|
+| anon feed, recent (cache hit) | 3,311 | 19,064 | 2.03 / 7.52 ms | 0.29 / 2.52 ms | 5.8x |
+| anon feed, trending (cache hit) | 3,334 | 20,166 | 1.96 / 7.65 ms | 0.27 / 2.40 ms | 6.0x |
+| anon comments, 50k thread | 15.1 | 273 | 556 / 640 ms | 28 / 57 ms | 18x |
+| anon channel videos (large channel) | 30.2 | 474 | 274 / 409 ms | 16 / 35 ms | 16x |
+| anon related videos (channel fills the rail) | 8.2 | 685 | 956 ms / 1.50 s | 11 / 25 ms | 84x |
+| signed-in feed, recent | 2.3 | 86.5 | 3.39 / 3.85 s | 88 / 164 ms | 38x |
+| signed-in feed, trending | 1.8 | 8.1 | 4.19 / 4.47 s | 928 ms / 1.52 s | 4.5x |
+| signed-in subscriptions feed | 8.1 | 173 | 754 ms / 2.00 s | 45 / 82 ms | 21x |
+| signed-in subscriptions list | 798 | 1,451 | 9.4 / 22.8 ms | 5.2 / 12.1 ms | 1.8x |
+| anon search, 10 rotating terms | 3.6 | 4.2 | 2.14 / 2.88 s | 1.77 / 2.29 s | unchanged (noise) |
+| signed-in search | 4.0 | 5.3 | 1.87 / 2.49 s | 1.42 / 2.01 s | unchanged (noise) |
+| anon video detail | 1,854 | 2,252 | 3.98 / 11.6 ms | 3.25 / 9.31 ms | unchanged (noise) |
+| signed-in video detail | 1,951 | 1,937 | 3.81 / 10.4 ms | 3.84 / 10.2 ms | unchanged |
+| signed-in watch history | 332 | 320 | 23.5 / 45.3 ms | 24.3 / 45.2 ms | unchanged |
+
+Nothing reached 1,000x. The largest measured end-to-end gain is 84x, on one
+shape of one route; the routes that were already fast, and search, did not
+move. The per-cycle tables above were taken earlier in the session under
+heavier background load, which is why their absolute numbers are lower.
 
 ## Experiments that did not work
 
+Kept here so they are not tried again without new information.
+
+- **Rewriting `CountSubscriptionVideos`.** 7.9 → 5.8 ms; not worth a second
+  statement. Dropped.
+- **Rewriting `CountPublicVideosByChannelVisible`.** Equivalent, but gave
+  nothing beyond what C6's index already gives the existing SQL. Dropped.
+- **Scan-based viewer count** (`CountPublicVideosViewerScan`). 77 → 52 ms;
+  the subtractive form (20 ms) shipped instead.
+- **Specialising `vidra_sensitive_hidden` inline** (skipping the function for
+  flag-less rows). Saves ~8 µs per sensitive row but duplicates what migration
+  0173 calls the single definition. Not shipped; the function is called
+  verbatim.
+- **Ranked feeds (trending / popular / name).** Only ~4x at the endpoint: they
+  must read every listed row because the sort key is computed or lives in
+  `video_view_counts`. A covering index for the ranking scan was not built.
+- **Related-rail category fill.** 2.7x, still O(category) — see C6.
+- **A bounded category fill by walking a global views index.** Rejected on
+  paper: unbounded for rare categories and blind to videos with no view row.
+- **Caching the anonymous video-detail payload.** The anonymous cache holds
+  256 keys and empties when full; per-video keys would thrash it. Not built.
+- **A false alarm worth recording:** an A/B "difference" on
+  `?category=music` was both binaries returning the same 422 (the seed's
+  categories are not valid taxonomy ids), differing only in `request_id`.
+
 ## Remaining bottlenecks
 
+Ranked by what was measured, largest first.
+
+1. **Search** (`SearchPublicVideos` 556 ms, `CountSearchPublicVideos` 355 ms
+   mean; ~3.8 req/s at the endpoint). A rewrite is being prototyped; nothing
+   is integrated or claimed yet.
+2. **Ranked feeds** — ~200 ms per statement, anonymous (hidden behind the 15 s
+   cache) and signed in (not hidden).
+3. **Exact totals.** After C4/C5 the `COUNT(*)` is the largest part of the
+   signed-in feed (20 ms) and of a big comment thread (11–16 ms). Going lower
+   means a maintained counter or an approximate total — a contract decision.
+4. **Related-rail category fill** — see C6.
+5. **Watch page payload** — 10–12 primary-key statements per request (2,610
+   req/s today). Batching them into one round trip is the candidate; not done.
+6. **The anonymous statements under a generic plan.** Measured during C4:
+   `ListPublicVideosRecent` is 2.1 ms with a custom plan and 341 ms when
+   Postgres switches to a generic one. The lateral-hydrate shape used in C4 is
+   stable in both modes; applying it to the two anonymous statements is
+   untested.
+7. **Outside the database** (found in the audits, not measured here): media
+   served from object storage through the Go process with HEAD+GET per
+   segment; no compression of JSON or playlists at the edge (a real feed
+   response compressed 17.5 KB → 2.9 KB in a test, but Caddy deliberately does
+   not encode `/api` and the BREACH question needs a security decision);
+   ffmpeg sharing the api's CPU quota; frontend serial auth chain and whole
+   i18n catalogue in the first load. None of these were changed.
+
 ## Open questions
+
+- **Postgres 18.** Production runs 18; every plan here was checked on 16.16.
+  The equivalence tests run in CI against the CI database, so correctness is
+  covered, but the timings are not confirmed on 18.
+- **Cold cache.** Every number above is warm-buffer. Cold-cache runs
+  (restart Postgres, drop the page cache) have not been done.
+- **CPU, memory, allocations per request and cost per operation** were not
+  recorded per cycle; only the C1 CPU profile exists.
+- **Quiet-box re-measurement.** From C1 on, the machine was shared with other
+  work, so absolute numbers are depressed and ratios are the reliable part.
+- **Index build locks.** Migrations 0209/0210 use plain `CREATE INDEX` like
+  the existing ones; on a much larger `videos` table the write lock during the
+  build should be planned for.
+- **Environment-only test failures** when running `make ci` in this
+  container: `TestDoctorOnAnEmptyDirectoryReportsRatherThanErrors` (needs a
+  Docker daemon) and `TestSweepPutTempsUnreadableDirKeepsGoing` (needs a
+  non-root user). Both fail identically on untouched code; CI is green.
+
