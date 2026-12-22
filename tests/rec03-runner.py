@@ -134,6 +134,18 @@ def verify(phase, facts, previous, log, pair):
     if phase in expected:
         field, nonzero = expected[phase]
         require(bool(re.fullmatch(r'\d+', facts.get(field, ''))), 'missing exit fact')
+        if phase == 'install' and int(facts[field]):
+            # An absent edge in docker ps cannot distinguish a port in use
+            # from a broken mount. Export only fixed reasons, never log text.
+            detail = log.lower()
+            require('port is already allocated' not in detail and 'address already in use' not in detail,
+                    'port conflict')
+            require('error mounting' not in detail and 'invalid mount config' not in detail, 'mount failure')
+            require('no space left on device' not in detail, 'disk full')
+            require('dependency failed to start' not in detail, 'dependency failed')
+            require('[deploy] ===== 6/6 health probes =====' not in detail, 'health probes failed')
+            require('[deploy] ===== 5/6 reload caddy =====' not in detail, 'edge reload failed')
+            require('[deploy] ===== 4/6 start =====' not in detail, 'service startup failed')
         require((int(facts[field]) != 0) == bool(nonzero), 'unexpected command exit')
     if phase not in ('backup', 'inject', 'backup2', 'report'):
         require('probe' in facts, 'missing HTTP probes')
