@@ -572,6 +572,40 @@ videos and the home orders around 30M. 100M needs incremental counts.
   the 800 ms limit, and five in a row put core on its own search for 30 seconds
   (1.8 s for the 7% word). What is left when warm is vidra-search's own ranking.
 
+### C17 — Postgres: reload the cache after a restart
+
+- **Repo:** this one; `docker-compose.prod.yml` loads `pg_prewarm`.
+- **Problem:** after a restart nothing is in memory. Common searches pass core's
+  800 ms limit, are cancelled and fall back to core's own search, repeatedly.
+- **Change:** Postgres saves the list of cached blocks every five minutes and at
+  shutdown, and reads those blocks back at start.
+- **Measured** through core at 2M: Postgres stopped, OS cache dropped, started,
+  then one search a second over six searches (four common, two rare), with
+  Postgres 18's read-ahead default (`effective_io_concurrency=16`):
+
+| shared_buffers | | not answered by vidra-search | last miss |
+|---|---|---:|---:|
+| 2 GB, run 1 | before | 13 of 55 | 35 s |
+| | after | 3 of 49 | 14 s |
+| 2 GB, run 2 | before | 12 of 32 | 33 s |
+| | after | 2 of 33 | 15 s |
+| 512 MB | before | 13 of 55 | 35 s |
+| | after | 13 of 45 | 35 s |
+
+- **No gain at 512 MB with 2M videos:** the data does not fit. At 200,000 videos
+  a cold start recovers by itself: a repeat run had no misses without the change
+  (the first had 25 of 25, unexplained and not reproduced).
+- **Not fixed:** the very first search after a restart still took 9 to 13 s, with
+  or without this. The reload took about 8 s at 2 GB, and searches in that window
+  compete with it. If five in a row fail, core stays on its own search for 30
+  seconds; one earlier run with the change did that.
+- **Correction to my first numbers:** Postgres 16 here reads ahead 1 block, which
+  made "before" look like 108 s. The table uses 18's default instead.
+- **Tradeoff:** the deploy that first carries it restarts Postgres once, and that
+  restart is still cold.
+- The real `postgres:18-alpine` image (18.7) was started with the setting and
+  reloaded its cache on the second start. Timings are from Postgres 16.
+
 ## Combined result (baseline binary vs C1 + C3–C7, one session)
 
 Both binaries on the same database (migrations 0209/0210 applied, so the
