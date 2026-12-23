@@ -236,9 +236,11 @@ class UnixHTTPTests(unittest.TestCase):
         def request(method, route, body=None):
             conn = http.client.HTTPConnection('localhost',timeout=2)
             conn.sock = socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); conn.sock.connect(str(path))
-            conn.request(method,route,body=json.dumps(body).encode() if body else None,
-                         headers={'Content-Type':'application/json'})
-            response=conn.getresponse(); result=(response.status,json.loads(response.read())); conn.close()
+            try:
+                conn.request(method,route,body=json.dumps(body).encode() if body else None,
+                             headers={'Content-Type':'application/json'})
+            except BrokenPipeError: pass  # Rejected on its headers, before the body was sent; the reply is still readable.
+            response=http.client.HTTPResponse(conn.sock,method=method); response.begin(); result=(response.status,json.loads(response.read())); conn.close()
             return result
         code, data=request('POST','/v1/apply',envelope())
         self.assertEqual(code,202); self.assertEqual(data['operation']['state'],'pending')
