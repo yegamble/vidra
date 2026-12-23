@@ -449,6 +449,62 @@ a cold start took 4.6 s and 32 s.
 **Equivalence.** The C10 test now runs for both orders. Trending did not move
 (14.5 → 14.2 ms and 14.9 → 14.6 ms).
 
+### C12 — vidra-search home: indexed newest, stored trending and most viewed
+
+- **Repo / PRs:** vidra-search,
+  [yegamble/vidra-search#121](https://github.com/yegamble/vidra-search/pull/121) and
+  [yegamble/vidra-search#122](https://github.com/yegamble/vidra-search/pull/122).
+- **Hypothesis:** home reads every eligible document three times: newest,
+  trending, most viewed.
+- **Change:** newest reads two partial indexes (migration 0022) and stays exact.
+  Trending (per language) and most viewed keep their first 500 in a table
+  rewritten every five minutes (0023), above 10,000 eligible videos.
+- **Approved change:** those two orders can be about five minutes old.
+  Eligibility and sensitivity are checked on every request.
+- **Measured** (vidra-search over HTTP, median of 5, old and new each on their
+  own schema): at 2M 1,013 ms → 747 ms (indexes), then 826 → 19 ms (stored
+  orders, separate run). At 200k 133 → 100 ms, then 107 → 18 ms.
+- **Equivalence:** identical ids in identical order; tests hold each statement
+  to the one it replaced.
+- **Cost:** 156 MB of index at 2M; a refresh takes 0.7 s at 200k and 7 s at 2M.
+- **Not chosen:** an index on views. It would end HOT updates, so every view
+  count update would also rewrite that row's GIN entries.
+
+### C13 — vidra-search suggestions: walk titles, store tag counts
+
+- **Repo / PRs:** vidra-search,
+  [yegamble/vidra-search#123](https://github.com/yegamble/vidra-search/pull/123) and
+  [yegamble/vidra-search#124](https://github.com/yegamble/vidra-search/pull/124).
+- **Hypothesis:** each keystroke sorts every title under the prefix and counts
+  the tags of every document.
+- **Change:** titles walk the existing index one distinct title at a time, with
+  nothing stored. Tag counts are stored every five minutes (0024), above 10,000
+  eligible videos; approved on the same terms as C12.
+- **Measured** (over HTTP, suggestion cache flushed, median of 7 and 3):
+
+  | typed | 200k | 2M |
+  |---|---:|---:|
+  | "s" | 184 → 5.1 ms | 2,819 → 5.1 ms |
+  | "sun" | 91 → 3.3 ms | 1,115 → 4.0 ms |
+  | "sunset la" | 61 → 3.5 ms | 501 → 4.1 ms |
+  | "sunsett" (misspelled) | 87 → 33 ms | 639 → 279 ms |
+
+- **Equivalence:** identical suggestions in identical order. On a glibc or ICU
+  database collation a prefix with more than 15 matching titles can offer a
+  different 15, because titles now always come in byte order.
+- **Cost:** a refresh takes 0.6 s at 200k and ~13 s at 2M.
+- **Still over the limit:** the misspelled word, in a corpus where every word is
+  common.
+
+**C12 and C13 through core, at 2M, warm:** suggestions went from none after
+254 ms to 10 in 14 ms. Home went from core's fallback after 820 ms to
+vidra-search in 31 ms. Related videos and very common searches still end in the
+fallback, and enough of those failures still open the search breaker.
+
+**Limit of both.** Refreshes grow with the catalogue and a job may run for two
+minutes. Extrapolating, tag counts would stop updating somewhere around 18M
+videos and the home orders around 30M. 100M needs incremental counts.
+
 ## Combined result (baseline binary vs C1 + C3–C7, one session)
 
 Both binaries on the same database (migrations 0209/0210 applied, so the
@@ -569,6 +625,8 @@ data no longer fits in memory): the home feed's total alone is ~5 s, trending
 ~70 s, a common search term ~70 s, a two-character search ~10 minutes.
 
 ### vidra-search at 2M videos
+
+This is the state before C12 and C13, which fixed home and suggestions.
 
 Measured 2026-12-23 at vidra-search `387c088`, unmodified. The index was
 rebuilt from the two corpora above (2M documents, 2.3 GB with indexes), workers
@@ -692,6 +750,14 @@ Kept here so they are not tried again without new information.
 - **A false alarm worth recording:** an A/B "difference" on
   `?category=music` was both binaries returning the same 422 (the seed's
   categories are not valid taxonomy ids), differing only in `request_id`.
+
+- **Related videos from stored candidates (not built).** Keep the most viewed
+  documents per tag and per category and language, and score only those. On this
+  corpus it returned exactly the same videos, but the corpus has only 89
+  distinct tag sets. With independent, skewed tags at 200k (25 seeds) the median
+  share of today's first 22 it found was 45% keeping 200 per tag (13 ms), and
+  100% keeping 1,000 (67 ms), though as low as 14% for one seed. That changes
+  results, not only their age, so it needs a decision.
 
 ## Remaining bottlenecks
 
