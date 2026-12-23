@@ -418,8 +418,36 @@ seconds after one, the first page was identical and the page at offset 9,900
 shared 23 of 24 videos.
 
 **Unchanged.** Trending filtered by tag, category or language, trending with
-`scope=all`, and the most-viewed and name sorts (~1.2 s at 2M for most viewed)
+`scope=all`, and the most-viewed and name sorts (most viewed changed in C11)
 still rank every video per request.
+
+### C11 — most viewed reads a precomputed order
+
+vidra-core#55, on the owner's decision: most viewed may be a few minutes old,
+like trending. Views and the date tiebreak live in different tables, so no
+single index holds the order and every request ranked every listed video.
+
+**Change.** `popular_videos` (migration 0213) and the C10 worker, with the same
+rules: visibility checked on every read, live ranking for instances with 10,000
+listed videos or fewer and for any page the stored order cannot fill. The view
+counts on the cards stay live.
+
+Median of 5, binary with C10 vs this one. These ran in a restarted container
+that is faster than the one C10 was timed in, so compare within a table only:
+
+| Most-viewed request | 200k (ms) | 2M (ms) |
+|---|---:|---:|
+| first page, signed in | 134 → 15 | 841 → 15 |
+| offset 480 | 137 → 18 | 840 → 19 |
+| offset 9,900 | 148 → 55 | 893 → 74 |
+| offset 10,000 (still live) | 153 → 151 | 891 → 880 |
+| anonymous, uncached | 95 → 11 | 789 → 10 |
+
+**Cost.** One refresh takes ~0.28 s at 200k and ~2 s at 2M. The first one after
+a cold start took 4.6 s and 32 s.
+
+**Equivalence.** The C10 test now runs for both orders. Trending did not move
+(14.5 → 14.2 ms and 14.9 → 14.6 ms).
 
 ## Combined result (baseline binary vs C1 + C3–C7, one session)
 
@@ -528,7 +556,7 @@ trigram index 18.6 s, the tag trigram index 10.2 s — all plain
 `CREATE INDEX`, which blocks writes for that long. Seeding ran at ~1M videos
 per 6–7 minutes with every index in place.
 
-The table predates C9 and C10. The category row was first recorded as a normal
+The table predates C9 to C11. The category row was first recorded as a normal
 category request; the category id used matches no video in this corpus, so it
 measures the empty case.
 
@@ -576,6 +604,9 @@ Kept here so they are not tried again without new information.
   two-character count: ~530 ms against ~310 ms); those stay on the scan.
 - **Rewriting `CountSubscriptionVideos`.** 7.9 → 5.8 ms; not worth a second
   statement. Dropped.
+- **One statement reading either stored feed order (C11).** Choosing the table
+  by argument (`UNION ALL`) added 3-4 ms to trending, and its generic plan took
+  100 ms at 200k against under 1 ms. Each order has its own statement.
 - **Rewriting `CountPublicVideosByChannelVisible`.** Equivalent, but gave
   nothing beyond what C6's index already gives the existing SQL. Dropped.
 - **Scan-based viewer count** (`CountPublicVideosViewerScan`). 77 → 52 ms;
@@ -585,8 +616,9 @@ Kept here so they are not tried again without new information.
   flag-less rows). Saves ~8 µs per sensitive row but duplicates what migration
   0173 calls the single definition. Not shipped; the function is called
   verbatim.
-- **Ranked feeds (trending / popular / name).** Only ~4x at the endpoint: they
-  must read every listed row because the sort key is computed or lives in
+- **Feeds still ranked live.** `name`, plus trending and most viewed when
+  filtered, with `scope=all`, or past the first 10,000 (C10, C11). They must
+  read every listed row because the sort key is computed or lives in
   `video_view_counts`. A covering index for the ranking scan was not built.
 - **Related-rail category fill.** 2.7x, still O(category) — see C6.
 - **A bounded category fill by walking a global views index.** Rejected on
