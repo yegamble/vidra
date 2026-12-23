@@ -380,6 +380,47 @@ compares rows and totals with the general statement, and removing the
 video-block predicate from the rewritten viewer count fails it 50 times. A new
 integration test holds all five statements to min(rows, stop).
 
+### C10 — trending reads a precomputed order
+
+vidra-core#54, on the owner's decision (decision 3 under "Scaling toward 100
+million videos"): trending may be a few minutes old.
+
+**Before.** The score divides views by age, so it changes with `now()` and no
+index can hold it. Every request scored every listed video.
+
+**Change.** `trending_videos` (migration 0212) holds the first 10,000 ids in
+trending order. A leader-gated worker rewrites it every 5 minutes in one
+statement. Privacy, blocks, mutes and the sensitive policy are still checked on
+every read, so a takedown never waits for a refresh. An instance with 10,000
+listed videos or fewer has no stored order and ranks live as before; so does
+any page the stored order cannot fill.
+
+Median of 5, previous binary vs this one:
+
+| Trending request | 200k (ms) | 2M (ms) |
+|---|---:|---:|
+| first page, signed in | 236 → 23 | 1,332 → 20 |
+| offset 480 | 250 → 28 | 1,663 → 26 |
+| offset 9,900 | 283 → 92 | 1,339 → 92 |
+| offset 10,000 (still live) | 253 → 244 | 1,517 → 1,626 |
+| anonymous, uncached | 205 → 17 | 1,471 → 15 |
+
+**Cost.** One refresh takes ~0.55 s at 200k and ~4.6 s at 2M, about 1.5% of one
+core. It is slower than one live ranking because Postgres does not parallelise
+a statement that writes. It grows with the corpus: extrapolated to 100M it is
+minutes per refresh, so that size needs a cheaper way to pick candidates.
+
+**Equivalence.** Inside one transaction, where `now()` stands still, the stored
+order pages exactly like the live statement for anonymous and signed-in viewers
+under both sensitive policies. The same test hides videos after a refresh and
+checks they are gone at once. Between refreshes the order drifts: at 2M,
+seconds after one, the first page was identical and the page at offset 9,900
+shared 23 of 24 videos.
+
+**Unchanged.** Trending filtered by tag, category or language, trending with
+`scope=all`, and the most-viewed and name sorts (~1.2 s at 2M for most viewed)
+still rank every video per request.
+
 ## Combined result (baseline binary vs C1 + C3–C7, one session)
 
 Both binaries on the same database (migrations 0209/0210 applied, so the
@@ -487,7 +528,7 @@ trigram index 18.6 s, the tag trigram index 10.2 s — all plain
 `CREATE INDEX`, which blocks writes for that long. Seeding ran at ~1M videos
 per 6–7 minutes with every index in place.
 
-The table predates C9. The category row was first recorded as a normal
+The table predates C9 and C10. The category row was first recorded as a normal
 category request; the category id used matches no video in this corpus, so it
 measures the empty case.
 
@@ -499,8 +540,8 @@ to 100M (an estimate, not a measurement, and optimistic — at that size the
 data no longer fits in memory): the home feed's total alone is ~5 s, trending
 ~70 s, a common search term ~70 s, a two-character search ~10 minutes.
 
-**Decisions the next cycles need** (each changes behaviour; only the first has
-been taken):
+**Decisions the next cycles need** (each changes behaviour; 1 and 3 have been
+taken):
 
 1. **Totals.** Every list returns an exact, per-viewer `COUNT(*)`. Options: a
    capped total ("10,000+", as `total_is_lower_bound` already does for
@@ -512,6 +553,7 @@ been taken):
 3. **Trending.** The score depends on `now()`, so it cannot be indexed as
    written. A score recomputed on a schedule into an indexed column makes the
    feed a bounded read, at the price of a ranking that is minutes old.
+   **Taken, as a stored top 10,000 rather than a column on every video: C10.**
 4. **Local search.** Either require three characters, cap how many matches
    are ranked, or treat vidra-search as mandatory above some corpus size and
    keep the SQL path as a degraded fallback.
