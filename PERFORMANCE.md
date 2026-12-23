@@ -505,6 +505,30 @@ fallback, and enough of those failures still open the search breaker.
 minutes. Extrapolating, tag counts would stop updating somewhere around 18M
 videos and the home orders around 30M. 100M needs incremental counts.
 
+### C14 — vidra-search: one pass per search
+
+- **Repo / PR:** vidra-search,
+  [yegamble/vidra-search#125](https://github.com/yegamble/vidra-search/pull/125).
+- **Hypothesis:** a common word tests every title for similarity, twice (page
+  and total), and scores its matches in one process.
+- **Change:** one statement returns the page and the exact total. Each kind of
+  match is its own branch with its own index. Very short queries start from an
+  index on each title's trigram count (migration 0025). Sessions use
+  `parallel_tuple_cost=0` and `work_mem=16MB`.
+- **Measured** (over HTTP, 2M): word in 7% of titles 6,019 → 823 ms; two words
+  3,404 → 762 ms; two letters 6,525 → 2.9 ms; word in 1% 262 → 122 ms; word in
+  every description 20.4 → 6.0 s. The settings alone took related videos from
+  2,382 to 1,156 ms.
+- **Equivalence:** order, scores and totals held to the previous statement over
+  29 queries and 7 filters.
+- **Tried on the way:** without the settings Postgres scored in one process and
+  "two words" stayed at ~3 s. Letting longer queries use the trigram-count index
+  made them slower (up to 10 s).
+- **Not solved:** through core the 7% word still misses the 800 ms limit and
+  ends in the fallback (2.4 s). About half the remaining time is reading 139,000
+  matching rows, so going lower means not ranking every match: a decision.
+  Related videos (1.2 s) also still misses it. Advanced mode is unchanged.
+
 ## Combined result (baseline binary vs C1 + C3–C7, one session)
 
 Both binaries on the same database (migrations 0209/0210 applied, so the
@@ -626,7 +650,8 @@ data no longer fits in memory): the home feed's total alone is ~5 s, trending
 
 ### vidra-search at 2M videos
 
-This is the state before C12 and C13, which fixed home and suggestions.
+This is the state before C12 to C14, which fixed home, suggestions and most
+searches.
 
 Measured 2026-12-23 at vidra-search `387c088`, unmodified. The index was
 rebuilt from the two corpora above (2M documents, 2.3 GB with indexes), workers
