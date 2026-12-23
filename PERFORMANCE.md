@@ -529,6 +529,31 @@ videos and the home orders around 30M. 100M needs incremental counts.
   matching rows, so going lower means not ranking every match: a decision.
   Related videos (1.2 s) also still misses it. Advanced mode is unchanged.
 
+### C15 — vidra-search: rank part of a very common word's matches
+
+- **Repo / PR:** vidra-search,
+  [yegamble/vidra-search#126](https://github.com/yegamble/vidra-search/pull/126).
+- **Contract change, approved by the maintainer:** when a query's words are in
+  50,000 documents or more, only the matches among the 50,000 newest and 20,000
+  most viewed documents (at most 5,000 from each), plus exact titles, are ranked.
+  The total becomes "at least 50,000" and paging ends with the ranked matches.
+  Every other search stays exact.
+- **Change:** a capped count decides; a new `popular_documents` list (migration
+  0026, 5-minute job, 1.3 s at 2M) holds the most viewed. Sessions also use
+  `parallel_setup_cost=100`.
+- **Measured** (over HTTP, 2M, noise about ±100 ms): word in 7% of titles
+  912 → 440 ms; two words 800 → 615 ms; full title 881 → 563 ms; word in every
+  description 6,588 → 581 ms. All are under core's 800 ms limit.
+- **Quality:** first pages identical to ranking everything. With the catalogue
+  aged by three years, 24, 24 and 18 of the true top 24 were kept, with mean
+  scores equal to within 0.0002. Synthetic data: a real catalogue may differ.
+- **Tried on the way:** the newest matches with the 500 most viewed kept only 3
+  of 24 on the aged catalogue. Adding the shortest titles cost 70 to 270 ms and
+  gained nothing once the most-viewed list was deep. 50,000 most viewed instead
+  of 20,000 cost up to 0.5 s more.
+- **Remaining:** through core the 7% word is now answered by vidra-search but
+  takes 1.0 to 1.2 s, because core then counts the matches itself.
+
 ## Combined result (baseline binary vs C1 + C3–C7, one session)
 
 Both binaries on the same database (migrations 0209/0210 applied, so the
@@ -650,7 +675,7 @@ data no longer fits in memory): the home feed's total alone is ~5 s, trending
 
 ### vidra-search at 2M videos
 
-This is the state before C12 to C14, which fixed home, suggestions and most
+This is the state before C12 to C15, which fixed home, suggestions and most
 searches.
 
 Measured 2026-12-23 at vidra-search `387c088`, unmodified. The index was
