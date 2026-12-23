@@ -622,6 +622,51 @@ videos and the home orders around 30M. 100M needs incremental counts.
 - The real `postgres:18-alpine` image (18.7) was started with the setting and
   reloaded its cache on the second start. Timings are from Postgres 16.
 
+### C18 — vidra-search: advanced search, related videos, common words
+
+Three separate changes, each returning the same results as before.
+
+- **Advanced search**
+  ([yegamble/vidra-search#127](https://github.com/yegamble/vidra-search/pull/127)):
+  recall read the table twice and computed every column for every match before
+  keeping 500. It now picks the 500 first, one index per kind of match.
+- **Related videos**
+  ([yegamble/vidra-search#128](https://github.com/yegamble/vidra-search/pull/128)):
+  shared tags were compared as sets for each of 680,000 candidates. They are now
+  simply counted.
+- **Common words**
+  ([yegamble/vidra-search#129](https://github.com/yegamble/vidra-search/pull/129)):
+  a query that was common last time is ranked while it is counted, not after. The
+  count still decides.
+
+Median of 3 to 7 requests straight to vidra-search, warm, 2M videos unless stated.
+Where a second session measured the three together, both are given:
+
+| | before | after |
+|---|---:|---:|
+| advanced, word in 7% of titles | 2,734 / 4,624 ms | 691 / 685 ms |
+| advanced, two words | 2,501 ms | 686 ms |
+| advanced, word in 1% | 274 ms | 142 ms |
+| advanced, word in every description | 42.1 s | 2.1 s |
+| advanced, two letters | 5.1 s | 17 ms |
+| related videos | 2,791 / 2,379 ms | 1,148 / 1,011 ms |
+| related videos, 200,000 videos | 244 / 210 ms | 108 / 91 ms |
+| word in 7% of titles | 522 / 412 ms | 306 / 310 ms |
+| two words | 687 / 504 ms | 480 / 424 ms |
+| word in every description | 750 / 551 ms | 480 / 323 ms |
+
+- **Tradeoff:** a repeated common search uses two database connections at once.
+- **Limits:** the first search for a common word after a restart is not faster.
+  Words below 50,000 matches are unchanged.
+- **Tried and dropped:** related videos from tag matches alone (no faster with
+  popular tags); `UNION ALL` in the common-word statement (no difference); a small
+  `parallel_tuple_cost` (no difference); limiting misspelt words by title length
+  (Postgres expects 200 candidates where there are 66,667, so it never used the
+  second index).
+- **Remaining at 2M:** related videos and advanced search for a word in nearly
+  every video still pass core's 800 ms limit. Misspelt words take about 0.4 s, and
+  as suggestions pass the 250 ms limit.
+
 ## Combined result (baseline binary vs C1 + C3–C7, one session)
 
 Both binaries on the same database (migrations 0209/0210 applied, so the
