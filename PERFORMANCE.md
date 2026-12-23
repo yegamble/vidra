@@ -568,6 +568,69 @@ to 100M (an estimate, not a measurement, and optimistic — at that size the
 data no longer fits in memory): the home feed's total alone is ~5 s, trending
 ~70 s, a common search term ~70 s, a two-character search ~10 minutes.
 
+### vidra-search at 2M videos
+
+Measured 2026-12-23 at vidra-search `387c088`, unmodified. The index was
+rebuilt from the two corpora above (2M documents, 2.3 GB with indexes), workers
+off, Postgres 16 with 512 MB of shared buffers. Each figure is one of 1 to 3
+sequential signed internal requests after a warm-up (median where 3), with the
+suggestion cache flushed before every request.
+
+Core allows 800 ms for search and recommendations and 250 ms for suggestions,
+and stops calling an endpoint group for 30 s after five failures in a row. So
+past those limits the service is unavailable, not slow. **Bold** is over the
+limit.
+
+| Request | 200k | 2M |
+|---|---:|---:|
+| search, word in 0.1% of titles | 5.9 ms | 28 ms |
+| search, word in 1% of titles | 25 ms | 192 ms |
+| search, unique word | 22 ms | 213 ms |
+| search, no match | 1.9 ms | 15 ms |
+| search, word in 7% of titles | 143 ms | **5.2 s** |
+| search, two words | 163 ms | **2.5 s** |
+| search, a full title | 97 ms | **1.0 s** |
+| search, misspelled word (no results) | 72 ms | 495 ms |
+| search, two letters (no results) | 662 ms | **6.1 s** |
+| search, word in every description | **1.8 s** | **21 s** |
+| advanced search, word in 7% of titles | 201 ms | **5.5 s** |
+| suggestions for "s" | 206 ms | **3.2 s** |
+| suggestions for "sun" | 105 ms | **1.1 s** |
+| related videos | 201 ms | **2.2 s** |
+| home recommendations | 186 ms | **1.2 s** |
+
+The corpus vocabulary is about 110 words, each in roughly 7% of titles, so its
+own words are all unusually common. The 1% and 0.1% words were added to the
+index for this test. The multi-word, full-title and misspelled rows are
+therefore worst cases.
+
+**Through core, at 2M.** A 1% search is answered by vidra-search in 243 ms. Home
+and related recommendations wait out the 800 ms, then come from core's SQL
+fallback (`source=fallback`), at ~0.8 s. Suggestions come back **empty** after
+250 ms: they have no fallback. A 7% search waits, then takes the fallback, 2.4 s
+in all. After several of those, an ordinary search was also served by the
+fallback, because the breaker was open. At 200k every one of these was served by
+vidra-search.
+
+**Where the time goes at 2M:**
+
+- **Search** reads and tests every document, once for the page and again for
+  the exact total. For the 7% word the total alone is ~2.3 s.
+- **The typo match dominates short terms.** For "sunset" the trigram index
+  offers 66,667 titles and the 0.3 similarity test keeps 8. For "su" it offers
+  650,001, keeps none, and takes ~6 s.
+- **Suggestions** unnest the tags of every document to count the matching ones
+  (0.8 s), and sort every title under the prefix to return 20.
+- **Related** scores every document that shares a language or category with the
+  seed: 687,000 of them, 2.4 s.
+- **Home** reads every document twice, for trending (0.6 s) and newest (0.4 s).
+
+**Tried, not built.** An index on each title's trigram count excludes titles too
+long to reach the similarity threshold, without losing a result. The index is
+13 MB and builds in 5 s. Added as a plain condition it took the "sunset" typo
+match from 530 to 318 ms but left "su" at ~6 s: Postgres still starts from the
+trigram index. It needs a statement that starts from the count for short terms.
+
 **Decisions the next cycles need** (each changes behaviour; 1 and 3 have been
 taken):
 
@@ -583,7 +646,8 @@ taken):
    feed a bounded read, at the price of a ranking that is minutes old.
    **Taken, as a stored top 10,000 rather than a column on every video: C10.**
 4. **Local search.** Either require three characters, cap how many matches
-   are ranked, or treat vidra-search as mandatory above some corpus size and
+   are ranked, or treat vidra-search as mandatory above some corpus size (it does
+   not hold at 2M either, see above) and
    keep the SQL path as a degraded fallback.
 5. **A statement timeout for the read path.** None is configured, so one
    short search at this scale holds a connection and a core for its whole
