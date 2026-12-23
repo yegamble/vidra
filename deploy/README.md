@@ -2373,6 +2373,11 @@ snapshot instead. If media matters more than that, the answer is
 
   Counters accumulate since the last server start or
   `SELECT pg_stat_statements_reset()`; reset before measuring a change.
+- **After a database restart:** the bundled Postgres reloads what it had cached
+  (`pg_prewarm`) and logs `autoprewarm successfully prewarmed N of M
+  previously-loaded blocks` when done. The first restart that carries the
+  setting has no saved list, so it still starts cold. An external database needs
+  `pg_prewarm` in its own `shared_preload_libraries`.
 
 ---
 
