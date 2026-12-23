@@ -599,7 +599,7 @@ videos and the home orders around 30M. 100M needs incremental counts.
 |---|---:|---:|---:|
 | 2M videos, 2 GB | 10 s | 11.4 s, 12.4 s | 0.51 s, 0.47 s |
 | 2M videos, 2 GB | 5 s | not measured | 3.9 s |
-| 2M videos, 2 GB | 0 s | 9.3 s, 10.6 s | 7.7 s |
+| 2M videos, 2 GB | 0 s | 9.3 s, 10.6 s | 7.7 s, 11.9 s, 13.1 s (no gain) |
 | 2M videos, 512 MB | 10 s | 14.3 s | 9.8 s |
 | 200,000 videos, 512 MB | 10 s | 1.07 s, 0.97 s | 0.17 s, 0.14 s |
 
