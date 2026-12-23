@@ -275,7 +275,7 @@ Status vocabulary: **open — awaiting merge** (PR open, not on `main`),
   Views live in another table, so no index gives "top by views in a category";
   bounding it needs a product decision (rank the fill by recency, or
   denormalise views).
-- **Status:** open — awaiting merge.
+- **Status:** merged (`0b4614f`).
 
 ### C7 — subscriptions feed: pick the page, then build the cards
 
@@ -294,6 +294,43 @@ Status vocabulary: **open — awaiting merge** (PR open, not on `main`),
 - **Not solved:** it still reads every listed video of the followed channels
   to pick the page; C6's index could bound it in a follow-up.
 - **Status:** merged (`f7e9b9a`).
+
+### C8 — local search: candidates from the trigram indexes
+
+- **Repo / PR:** vidra-core,
+  [yegamble/vidra-core#48](https://github.com/yegamble/vidra-core/pull/48).
+- **Hypothesis:** `title ILIKE '%q%' OR EXISTS (tag ILIKE '%q%')` can use
+  neither trigram index, so the page statement and the count each read every
+  public video, and card data was built for every match before `LIMIT`.
+- **Change:** `SearchPublicVideos` / `CountSearchPublicVideos` take candidates
+  from the trigram indexes as two disjoint arms (title | tag-only), filter
+  those, order a narrow row, and build cards for the page only. Migration 0211
+  adds trigram indexes on `video_tags.tag` and `remote_videos.title`
+  (`fastupdate = off`). The previous statements stay verbatim as `…Scan`;
+  `video.SearchPublic` sends a query with no run of three letters or digits
+  to them, because without a trigram the index form walks the whole GIN index
+  and measured slower.
+- **Equivalence:** `TestLocalSearchMatchesTheScanStatements` compares the two
+  forms in one snapshot over 15 queries × 2 viewers × hide on/off × 9 filters,
+  all sorts and pages. Mutations (unlisted filter dropped, id tiebreak
+  flipped, arms overlapping) fail it 478 / 201 / 235 times. 22 HTTP request
+  shapes return identical bodies from the old and new binaries.
+- **Measured** (c=8, 8 s, warm):
+
+  | Search | before req/s | after req/s | before p50 | after p50 |
+  |---|---:|---:|---:|---:|
+  | common terms (3–6% of corpus), anonymous | 6.0 | 45.4 | 1.31 s | 132 ms |
+  | common terms, signed in | 6.8 | 47.1 | 1.13 s | 129 ms |
+  | rare terms (one match) | 8.3 | 836 | 915 ms | 9.3 ms |
+  | no match | 11.4 | 1,228 | 635 ms | 6.3 ms |
+  | two-character query (kept on the scan) | 4.1 | 3.9 | 1.89 s | 2.00 s |
+
+- **Not solved:** cost is proportional to matches (about 2x for a term
+  matching a quarter of the corpus); short queries gain nothing; the exact
+  total is still computed.
+- **Found in passing:** `?license=` filtered the search total but not the
+  rows — [yegamble/vidra-core#50](https://github.com/yegamble/vidra-core/pull/50).
+- **Status:** merged (`fdd6ed7`).
 
 ## Combined result (baseline binary vs C1 + C3–C7, one session)
 
@@ -324,10 +361,123 @@ shape of one route; the routes that were already fast, and search, did not
 move. The per-cycle tables above were taken earlier in the session under
 heavier background load, which is why their absolute numbers are lower.
 
+## Cold cache and CPU per request (baseline vs C1 + C3–C8)
+
+**Cold.** Postgres restarted, OS page cache dropped, fresh api process; the
+first request to each route, then the third. Two runs each; the table shows
+run 1 (run 2 was within 20%). Routes run in this order, so later rows find
+shared pages already read by earlier ones.
+
+| Route | before, first / third | after, first / third |
+|---|---:|---:|
+| anon feed, recent | 185 / 1.5 ms | 213 / 0.6 ms |
+| signed-in feed, recent | 633 / 469 ms | 57 / 32 ms |
+| signed-in feed, trending | 533 ms / 1.95 s | 307 / 231 ms |
+| signed-in search, common term | 656 / 601 ms | 124 / 87 ms |
+| signed-in search, rare term | 504 / 549 ms | 15 / 23 ms |
+| comments, 50k thread | 228 / 135 ms | 150 / 34 ms |
+| channel videos | 124 / 114 ms | 41 / 27 ms |
+| related videos | 251 / 224 ms | 21 / 9 ms |
+| subscriptions feed | 263 / 256 ms | 92 / 37 ms |
+
+The cold penalty is small because the whole database is 1.3 GB and is back in
+memory within a few requests; this does not exercise a corpus larger than RAM.
+The baseline's trending feed being slower on the third request than the first
+was reproducible and is not explained.
+
+**CPU per request** (c=8, 5 s, warm; Postgres figure sums every backend and
+parallel worker):
+
+| Route | api CPU before → after | Postgres CPU before → after |
+|---|---:|---:|
+| anon feed, cache hit | 0.43 → 0.07 ms | 0.15 → 0.00 ms |
+| signed-in feed, recent | 2.38 → 1.56 ms | 1,113 → 41.5 ms |
+| signed-in search, common | 2.26 → 2.07 ms | 729 → 81.5 ms |
+| signed-in search, rare | 1.62 → 0.65 ms | 562 → 6.4 ms |
+| comments, 50k thread | 1.45 → 0.72 ms | 175 → 11.2 ms |
+| channel videos | 1.70 → 0.97 ms | 103 → 7.8 ms |
+| related videos | 1.80 → 0.70 ms | 418 → 3.7 ms |
+| subscriptions feed | 2.86 → 1.23 ms | 511 → 16.3 ms |
+| signed-in video detail | 0.57 → 0.57 ms | 0.59 → 0.59 ms |
+
+API peak resident memory was 52 MB for both binaries. Database CPU is the
+cost per operation on these routes; the Go process was never the constraint.
+Allocations per request were not measured.
+
+## Scaling toward 100 million videos
+
+The corpus was grown tenfold with the same formulas (2M videos, 50k channels,
+200k users, 5.2M tags; same term frequencies, privacy mix and channel skew;
+4.8 GB) and every route timed on both sizes with the current binary: median
+of 5 sequential signed-in requests after 2 warm-ups. 100M was not built —
+it would be roughly 200 GB before comments and does not fit this machine.
+
+| Route | 200k | 2M | growth | what grows |
+|---|---:|---:|---:|---|
+| video detail | 3.0 ms | 4.1 ms | flat | — |
+| my videos | 3.1 ms | 3.2 ms | flat | — |
+| related videos | 8.6 ms | 11.0 ms | flat | — |
+| watch history | 15.5 ms | 16.9 ms | flat | — |
+| comments, 50k thread | 27.8 ms | 27.7 ms | flat | — |
+| channel videos | 23.0 ms | 29.2 ms | flat | — |
+| subscriptions feed | 30.5 ms | 56.8 ms | 1.9x | follows scaled with the corpus |
+| search, rare term | 9.4 ms | 30.4 ms | 3.2x | trigram posting lists |
+| feed, recent | 28.2 ms | 118 ms | 4.2x | the exact total |
+| feed, most viewed | 28.8 ms | 105 ms | 3.6x | the exact total |
+| feed, recent, offset 500,000 | 179 ms | 461 ms | 2.6x | OFFSET walks the skipped rows |
+| feed, trending | 233 ms | 1.41 s | 6.0x | scores every listed video |
+| feed, one category | 73.9 ms | 487 ms | 6.6x | general statement plus its total |
+| search, common term (3% of titles) | 95.5 ms | 1.36 s | 14x | one row of work per match, twice |
+| search, two characters | 1.12 s | 12.8 s | 11x | reads the whole corpus, twice |
+
+Mean statement times at 2M: `ListPublicVideosRankedViewer` 1,524 ms;
+`CountPublicVideosViewer` 112 ms (the page itself, at offset 0, is a few ms);
+`ListPublicVideosSorted` 244 ms and `CountPublicVideosSorted` 241 ms;
+`SearchPublicVideos` ~680 ms and `CountSearchPublicVideos` ~570 ms for a
+common term. Index builds at 2M: the C6 listing index 2.2 s, the title
+trigram index 18.6 s, the tag trigram index 10.2 s — all plain
+`CREATE INDEX`, which blocks writes for that long. Seeding ran at ~1M videos
+per 6–7 minutes with every index in place.
+
+**Reading it.** Everything that is a lookup or a bounded page is already
+independent of corpus size. Everything that counts, ranks or matches across
+the corpus grows with it, and none of that is fixable by a better plan alone:
+the work is in what the API promises. Extrapolating the 2M figures linearly
+to 100M (an estimate, not a measurement, and optimistic — at that size the
+data no longer fits in memory): the home feed's total alone is ~5 s, trending
+~70 s, a common search term ~70 s, a two-character search ~10 minutes.
+
+**Decisions the next cycles need** (each changes behaviour, so none was taken):
+
+1. **Totals.** Every list returns an exact, per-viewer `COUNT(*)`. Options: a
+   capped total ("10,000+", as `total_is_lower_bound` already does for
+   vidra-search results), a short-lived cached total, or counters maintained
+   on write. The first is the smallest and removes the largest cost.
+2. **Deep pages.** `offset` is linear in the offset. Keyset cursors make every
+   page cost the same but change the paging contract.
+3. **Trending.** The score depends on `now()`, so it cannot be indexed as
+   written. A score recomputed on a schedule into an indexed column makes the
+   feed a bounded read, at the price of a ranking that is minutes old.
+4. **Local search.** Either require three characters, cap how many matches
+   are ranked, or treat vidra-search as mandatory above some corpus size and
+   keep the SQL path as a degraded fallback.
+5. **A statement timeout for the read path.** None is configured, so one
+   short search at this scale holds a connection and a core for its whole
+   duration.
+6. **Index migrations.** `CREATE INDEX CONCURRENTLY` for large tables, which
+   the migration runner has to support outside a transaction.
+
 ## Experiments that did not work
 
 Kept here so they are not tried again without new information.
 
+- **Search: one statement returning rows and total** (`count(*) OVER ()`).
+  Matched the separate count in every case tried, but an empty page past the
+  end carries no total, so it needs a fallback call; not shipped.
+- **Search: `id IN (title ids UNION ALL tag ids)`.** Re-fetches videos and
+  was slower than two disjoint arms.
+- **Search: index form for short queries.** Slower than the scan (a
+  two-character count: ~530 ms against ~310 ms); those stay on the scan.
 - **Rewriting `CountSubscriptionVideos`.** 7.9 → 5.8 ms; not worth a second
   statement. Dropped.
 - **Rewriting `CountPublicVideosByChannelVisible`.** Equivalent, but gave
@@ -354,9 +504,8 @@ Kept here so they are not tried again without new information.
 
 Ranked by what was measured, largest first.
 
-1. **Search** (`SearchPublicVideos` 556 ms, `CountSearchPublicVideos` 355 ms
-   mean; ~3.8 req/s at the endpoint). A rewrite is being prototyped; nothing
-   is integrated or claimed yet.
+1. **Search on common and short terms** — after C8 a term matching 3–6% of
+   the corpus is ~130 ms and a one- or two-character query is still ~2 s.
 2. **Ranked feeds** — ~200 ms per statement, anonymous (hidden behind the 15 s
    cache) and signed in (not hidden).
 3. **Exact totals.** After C4/C5 the `COUNT(*)` is the largest part of the
@@ -383,10 +532,9 @@ Ranked by what was measured, largest first.
 - **Postgres 18.** Production runs 18; every plan here was checked on 16.16.
   The equivalence tests run in CI against the CI database, so correctness is
   covered, but the timings are not confirmed on 18.
-- **Cold cache.** Every number above is warm-buffer. Cold-cache runs
-  (restart Postgres, drop the page cache) have not been done.
-- **CPU, memory, allocations per request and cost per operation** were not
-  recorded per cycle; only the C1 CPU profile exists.
+- **Corpus larger than memory.** The cold-cache run above cannot show it at
+  200k videos.
+- **Allocations per request** were not measured.
 - **Quiet-box re-measurement.** From C1 on, the machine was shared with other
   work, so absolute numbers are depressed and ratios are the reliable part.
 - **Index build locks.** Migrations 0209/0210 use plain `CREATE INDEX` like
