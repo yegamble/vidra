@@ -616,8 +616,9 @@ Kept here so they are not tried again without new information.
   flag-less rows). Saves ~8 µs per sensitive row but duplicates what migration
   0173 calls the single definition. Not shipped; the function is called
   verbatim.
-- **Ranked feeds (trending / popular / name).** Only ~4x at the endpoint: they
-  must read every listed row because the sort key is computed or lives in
+- **Feeds still ranked live.** `name`, plus trending and most viewed when
+  filtered, with `scope=all`, or past the first 10,000 (C10, C11). They must
+  read every listed row because the sort key is computed or lives in
   `video_view_counts`. A covering index for the ranking scan was not built.
 - **Related-rail category fill.** 2.7x, still O(category) — see C6.
 - **A bounded category fill by walking a global views index.** Rejected on
