@@ -667,6 +667,33 @@ Where a second session measured the three together, both are given:
   every video still pass core's 800 ms limit. Misspelt words take about 0.4 s, and
   as suggestions pass the 250 ms limit.
 
+### C19 — vidra-search: related videos from close matches first
+
+[yegamble/vidra-search#130](https://github.com/yegamble/vidra-search/pull/130).
+Related videos read every video sharing the category or the language, 680,000 of
+2M. A score of 3 or more needs a shared tag plus both of those, or two shared
+tags, so those videos are now found from indexes first. The full statement runs
+only when they do not fill the page. Results are unchanged.
+
+Straight to vidra-search, warm, two requests for each of 20 random videos:
+
+| | before | after |
+|---|---:|---:|
+| 2M videos, p50 | 721 ms | 341 ms |
+| 2M videos, p95 | 865 ms | 569 ms |
+| 2M videos, over core's 800 ms limit | 7 of 40 | 0 of 40 |
+| 200,000 videos, p50 | 80 ms | 28 ms |
+
+- **Correction to C18:** its related figures are for one video. Across 20, most
+  requests already met the limit; about one in six did not.
+- **Cost:** migration 0027 adds an index on category and language: 13 MB at 2M
+  videos and 0.3% more write-ahead log per update. Building it blocks writes to the
+  search index for 2 to 24 s.
+- **Tried without the index:** p50 about 0.5 s, and five popular tags got slower
+  (0.8 to 1.2 s).
+- **Not faster:** a video with no tags or one unique tag (0.5 to 0.6 s at 2M).
+  Five very popular tags break even at about 0.8 s, right at the limit.
+
 ## Combined result (baseline binary vs C1 + C3–C7, one session)
 
 Both binaries on the same database (migrations 0209/0210 applied, so the
