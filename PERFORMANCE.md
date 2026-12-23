@@ -332,6 +332,54 @@ Status vocabulary: **open — awaiting merge** (PR open, not on `main`),
   rows — [yegamble/vidra-core#50](https://github.com/yegamble/vidra-core/pull/50).
 - **Status:** merged (`fdd6ed7`).
 
+### C9 — feed and search totals stop at 10,000
+
+vidra-core#52. The first cycle that changes behaviour, taken on the owner's
+decision (decision 1 under "Scaling toward 100 million videos").
+
+**Before.** Every feed and search request counted every matching row to fill
+`total`. At 2M videos that was most of the newest feed's time.
+
+**Change.** The count stops at 10,000, or one row past the requested page when
+that is deeper. Up to there `total` is exact and the response is unchanged;
+past it `total` is a floor and `total_is_lower_bound: true` says so. `total`
+stays above offset + page length while more rows remain, so clients that page
+on that comparison still reach every row. `CountPublicVideosViewer` went from
+the add-and-subtract form to the page's own predicates, because the former
+cannot stop early.
+
+Signed-in requests, median of 5 sequential, previous binary vs this one:
+
+| Request | 200k (ms) | 2M (ms) |
+|---|---:|---:|
+| newest feed | 32.9 → 21.2 | 132 → 19.1 |
+| newest feed, offset 100,000 | 239 → 261 | 249 → 163 |
+| trending | 283 → 270 | 1,733 → 1,758 |
+| search, common term | 123 → 128 | 1,524 → 974 |
+| search, rare term | 11.7 → 8.8 | 33.0 → 34.0 |
+
+The newest feed now takes the same time at 200k and 2M. Trending is unchanged:
+ranking every video dominates it. Common-term search still ranks every match.
+Count statements alone at 2M (warm): anonymous feed ~410 → 5–8 ms, signed-in
+feed ~114 → 10 ms, a category holding a sixth of the corpus ~420 → 76 ms,
+common term ~635 → 140 ms, two characters ~11 s → 4.1–4.5 s (its tag check
+still reads every tag before the first row).
+
+**Not improved.** A filter matching fewer than 10,000 videos still reads the
+whole table (~600 ms at 2M for a category with none): the cap only helps when
+there is something to stop at. That needs an index led by the filter column.
+
+**Plan stability.** Prepared statements can fall back to a generic plan that
+does not know where the count stops. Forced at 2M, the feed and search counts
+are as fast or faster that way; the category count is slower (~86 → ~290 ms)
+but still under the uncapped one.
+
+**Equivalence.** Everything except `total` and the flag is identical between
+the two binaries for every request that returned a page. The feed test still
+compares rows and totals with the general statement, and removing the
+video-block predicate from the rewritten viewer count fails it 50 times. A new
+integration test holds all five statements to min(rows, stop).
+
 ## Combined result (baseline binary vs C1 + C3–C7, one session)
 
 Both binaries on the same database (migrations 0209/0210 applied, so the
@@ -426,7 +474,7 @@ it would be roughly 200 GB before comments and does not fit this machine.
 | feed, most viewed | 28.8 ms | 105 ms | 3.6x | the exact total |
 | feed, recent, offset 500,000 | 179 ms | 461 ms | 2.6x | OFFSET walks the skipped rows |
 | feed, trending | 233 ms | 1.41 s | 6.0x | scores every listed video |
-| feed, one category | 73.9 ms | 487 ms | 6.6x | general statement plus its total |
+| feed, one category (no matches) | 73.9 ms | 487 ms | 6.6x | reads the whole table |
 | search, common term (3% of titles) | 95.5 ms | 1.36 s | 14x | one row of work per match, twice |
 | search, two characters | 1.12 s | 12.8 s | 11x | reads the whole corpus, twice |
 
@@ -439,6 +487,10 @@ trigram index 18.6 s, the tag trigram index 10.2 s — all plain
 `CREATE INDEX`, which blocks writes for that long. Seeding ran at ~1M videos
 per 6–7 minutes with every index in place.
 
+The table predates C9. The category row was first recorded as a normal
+category request; the category id used matches no video in this corpus, so it
+measures the empty case.
+
 **Reading it.** Everything that is a lookup or a bounded page is already
 independent of corpus size. Everything that counts, ranks or matches across
 the corpus grows with it, and none of that is fixable by a better plan alone:
@@ -447,12 +499,14 @@ to 100M (an estimate, not a measurement, and optimistic — at that size the
 data no longer fits in memory): the home feed's total alone is ~5 s, trending
 ~70 s, a common search term ~70 s, a two-character search ~10 minutes.
 
-**Decisions the next cycles need** (each changes behaviour, so none was taken):
+**Decisions the next cycles need** (each changes behaviour; only the first has
+been taken):
 
 1. **Totals.** Every list returns an exact, per-viewer `COUNT(*)`. Options: a
    capped total ("10,000+", as `total_is_lower_bound` already does for
    vidra-search results), a short-lived cached total, or counters maintained
    on write. The first is the smallest and removes the largest cost.
+   **Taken: capped at 10,000 on the public feed and video search, see C9.**
 2. **Deep pages.** `offset` is linear in the offset. Keyset cursors make every
    page cost the same but change the paging contract.
 3. **Trending.** The score depends on `now()`, so it cannot be indexed as
@@ -483,7 +537,8 @@ Kept here so they are not tried again without new information.
 - **Rewriting `CountPublicVideosByChannelVisible`.** Equivalent, but gave
   nothing beyond what C6's index already gives the existing SQL. Dropped.
 - **Scan-based viewer count** (`CountPublicVideosViewerScan`). 77 → 52 ms;
-  the subtractive form (20 ms) shipped instead.
+  the subtractive form (20 ms) shipped instead, until C9 capped the count: a
+  scan can stop early and the subtractive form cannot.
 - **Specialising `vidra_sensitive_hidden` inline** (skipping the function for
   flag-less rows). Saves ~8 µs per sensitive row but duplicates what migration
   0173 calls the single definition. Not shipped; the function is called
