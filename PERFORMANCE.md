@@ -551,8 +551,26 @@ videos and the home orders around 30M. 100M needs incremental counts.
   of 24 on the aged catalogue. Adding the shortest titles cost 70 to 270 ms and
   gained nothing once the most-viewed list was deep. 50,000 most viewed instead
   of 20,000 cost up to 0.5 s more.
-- **Remaining:** through core the 7% word is now answered by vidra-search but
-  takes 1.0 to 1.2 s, because core then counts the matches itself.
+- **Through core** the 7% word is now answered by vidra-search. The 1.0 to 1.2 s
+  first recorded here was a cold measurement, and blaming core's count for it was
+  wrong: warm it is about 0.6 s, of which the count is 0.09 s (see C16).
+
+### C16 — vidra-core: count while vidra-search ranks
+
+- **Repo / PR:** vidra-core,
+  [yegamble/vidra-core#57](https://github.com/yegamble/vidra-core/pull/57).
+- **Profile:** of 650 ms for the 7% word, vidra-search took 540, core's count 92
+  and reading the page 4. The count stops at 10,000 rows, so it was never the
+  half second C15 supposed.
+- **Change:** the count runs beside the call to vidra-search instead of after it.
+  It is cancelled if vidra-search does not answer. Same total, same response.
+- **Measured** (through core, 2M, signed in, warm, interleaved): word in 7% of
+  titles 580 → 522 ms; two words 591 → 530; word in 1% 163 → 139; word in 0.1%
+  44 → 39.
+- **Tradeoff:** a search can hold two database connections at once.
+- **Remaining:** a cold database. After a restart the first common searches pass
+  the 800 ms limit, and five in a row put core on its own search for 30 seconds
+  (1.8 s for the 7% word). What is left when warm is vidra-search's own ranking.
 
 ## Combined result (baseline binary vs C1 + C3–C7, one session)
 
