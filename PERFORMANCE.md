@@ -592,13 +592,29 @@ videos and the home orders around 30M. 100M needs incremental counts.
 | 512 MB | before | 13 of 55 | 35 s |
 | | after | 13 of 45 | 35 s |
 
-- **No gain at 512 MB with 2M videos:** the data does not fit. At 200,000 videos
-  a cold start recovers by itself: a repeat run had no misses without the change
-  (the first had 25 of 25, unexplained and not reproduced).
-- **Not fixed:** the very first search after a restart still took 9 to 13 s, with
-  or without this. The reload took about 8 s at 2 GB, and searches in that window
-  compete with it. If five in a row fail, core stays on its own search for 30
-  seconds; one earlier run with the change did that.
+- **First search after a restart**, by when it arrives (the 7% word; each figure
+  is one restart):
+
+| setup | arrives after | before | after |
+|---|---:|---:|---:|
+| 2M videos, 2 GB | 10 s | 11.4 s, 12.4 s | 0.51 s, 0.47 s |
+| 2M videos, 2 GB | 5 s | not measured | 3.9 s |
+| 2M videos, 2 GB | 0 s | 9.3 s, 10.6 s | 7.7 s, 11.9 s, 13.1 s (no gain) |
+| 2M videos, 512 MB | 10 s | 14.3 s | 9.8 s |
+| 200,000 videos, 512 MB | 10 s | 1.07 s, 0.97 s | 0.17 s, 0.14 s |
+
+  This section first said the first search was not fixed. That was only true of a
+  search arriving during the reload (about 8 s at 2 GB), which is all the first
+  test sent.
+- **Why it is slow during the reload:** core's own search reads 87,000 pages
+  (680 MB) for the 7% word, from the same disk the reload is reading.
+- **Little gain at 512 MB with 2M videos:** the data does not fit.
+- **Still open:** five misses in a row keep core on its own search for 30
+  seconds, for rare words too.
+- **A test mistake worth knowing:** warming up through core straight after a cold
+  start trips that 30-second switch, and every later search then measures the
+  fallback. Load the database files first. It may also explain an earlier
+  200,000-video run where all 25 searches fell back.
 - **Correction to my first numbers:** Postgres 16 here reads ahead 1 block, which
   made "before" look like 108 s. The table uses 18's default instead.
 - **Tradeoff:** the deploy that first carries it restarts Postgres once, and that
