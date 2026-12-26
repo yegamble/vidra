@@ -694,6 +694,31 @@ Straight to vidra-search, warm, two requests for each of 20 random videos:
 - **Not faster:** a video with no tags or one unique tag (0.5 to 0.6 s at 2M).
   Five very popular tags break even at about 0.8 s, right at the limit.
 
+### C20 — vidra-core: slow or abandoned requests are not an outage
+
+[yegamble/vidra-core#58](https://github.com/yegamble/vidra-core/pull/58). Core
+stops calling vidra-search after five failed calls in a row and serves everyone
+from its own slower search for 30 seconds. Timeouts counted as failures, and so did
+requests a viewer abandoned by typing on, so one viewer could cause it.
+
+An abandoned request no longer counts, 20 timeouts in a row stop only their own
+kind of call, and real failures still stop everything after five.
+
+Real core and vidra-search at 2M videos, warm. One viewer types six letters, then
+others search for a common word:
+
+| | before | after |
+|---|---:|---:|
+| six slow suggestions first | 1,426 ms (fallback) | 438 ms |
+| six abandoned suggestions first | 1,351 ms (fallback) | 533 ms |
+| vidra-search killed, any search | about 20 ms | about 20 ms |
+
+The first two rows are single requests; what matters is which search answered.
+Rarer words were quicker from the fallback (25 ms against 134 ms for a word in 1%).
+
+- **Tradeoff:** if vidra-search hangs without refusing connections, up to 20 calls of
+  each kind wait out their timeout instead of 5. The health probe also notices.
+
 ## Combined result (baseline binary vs C1 + C3–C7, one session)
 
 Both binaries on the same database (migrations 0209/0210 applied, so the
