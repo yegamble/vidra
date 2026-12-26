@@ -141,6 +141,22 @@ def check_constraint(statement, earlier):
     return None
 
 
+def index_name(sql):
+    """The first index whose name no earlier statement touches.
+
+    Indexes and tables share one namespace, so pre-creating a TABLE of that name
+    makes CREATE INDEX fail with the same 'relation already exists', and the
+    driver's table injection and its undo need no index form of their own.
+    """
+    earlier = ''
+    for statement in statements(sql):
+        match = re.match(rf'(?i:CREATE(?: UNIQUE)? INDEX) ({IDENT}) (?i:ON) ', statement)
+        if match and not re.search(rf'\b{match[1]}\b', earlier):
+            return match[1]
+        earlier += ' ' + statement
+    return None
+
+
 def injection(sql):
     """The driver's REC03_INJECT* for the first statement that fails when its object pre-exists."""
     earlier = ''
@@ -164,6 +180,10 @@ def injection(sql):
         if constraint:
             return constraint
         earlier += ' ' + statement
+    # Last, so a migration with any other statement to clash on is drilled on that.
+    index = index_name(sql)
+    if index:
+        return {'REC03_INJECT': 'table', 'REC03_INJECT_TABLE': index}
     raise Refused(NOT_INJECTABLE)
 
 
