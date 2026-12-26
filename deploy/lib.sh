@@ -142,12 +142,16 @@ edge_profile() {
 #    a backup's dump) fails to render. Naming it here turns Compose's bare
 #    interpolation error into a sentence; it cannot keep the warn-mode
 #    callers alive, because their next compose call still fails to render.
+#    IPFS_REFERENCE_ORIGIN_DATABASE_URL is the same case: the origin's own
+#    Postgres login, which the overlay also asserts.
 ipfs_reference_problem() {
-  local rc=0
-  if [ -z "$(env_get IPFS_REFERENCE_RPC_TOKEN_FILE '')" ]; then
-    printf '%s' "IPFS_REFERENCE_ENABLED=true but IPFS_REFERENCE_RPC_TOKEN_FILE is not set: docker-compose.ipfs-reference.yml requires it, so every compose command on this chain will fail to render until it is set or the reference profile is turned off."
-    return 0
-  fi
+  local rc=0 key
+  for key in IPFS_REFERENCE_RPC_TOKEN_FILE IPFS_REFERENCE_ORIGIN_DATABASE_URL; do
+    if [ -z "$(env_get "$key" '')" ]; then
+      printf '%s' "IPFS_REFERENCE_ENABLED=true but ${key} is not set: docker-compose.ipfs-reference.yml requires it, so every compose command on this chain will fail to render until it is set or the reference profile is turned off."
+      return 0
+    fi
+  done
   if [ "$(env_get VIDRA_TLS_MODE acme)" = external ]; then
     printf '%s' "IPFS_REFERENCE_ENABLED=true needs Vidra's own Caddy (the /ipfs/* route lives there), but VIDRA_TLS_MODE=external runs none. Turn the reference profile off."
     return 0
@@ -182,13 +186,21 @@ PY
   esac
 }
 
-# MIN_IPFS_REFERENCE_CORE_TAG — the first vidra-core release that carries the
-# reference node's enroller and origin (vidra-core C6b, C7c, C8). EMPTY ON
-# PURPOSE, and empty means "not checked": no such release has been cut yet, and
-# a guessed tag would refuse or pass rollbacks on a version nobody built. Set it
-# to that release's tag when it is cut; never lower it afterwards. Read by
-# rollback.sh's ipfs_reference_floor_gate (and by deploy.sh once it refuses
-# below the same floor).
+# MIN_IPFS_REFERENCE_CORE_TAG — the first vidra-core release that can RUN the
+# reference profile: enrol a video, serve it, and take it off the node again.
+# EMPTY ON PURPOSE, and empty means "no such release exists": deploy.sh refuses
+# IPFS_REFERENCE_ENABLED=true, and rollback.sh refuses to roll an enabled
+# instance back (its override still applies).
+#
+# Why not v0.7.45, the first release with the enroller and origin: run against
+# a real node (tests/ipfs-reference-smoke.mjs, core v0.7.58, Kubo 0.43.2) that
+# code enrols and serves a video correctly and then cannot withdraw it. A video
+# made private stays partly readable at /ipfs/* for good. The fix (vidra-core
+# #64 and #65) is in no release yet. A guessed tag here would pass a deploy
+# on a version nobody built, so: set this to the first release cut AFTER that
+# fix, in the change that records the release, and never lower it afterwards.
+# Read by deploy.sh's require_ipfs_reference_core and rollback.sh's
+# ipfs_reference_floor_gate.
 # shellcheck disable=SC2034  # read by the scripts that source this file
 MIN_IPFS_REFERENCE_CORE_TAG=""
 
@@ -266,6 +278,12 @@ vidra_compose_chain() {
       log "WARNING: IPFS_REFERENCE_RPC_TOKEN_FILE=${token_file} does not exist (or is not visible to this user); ipfs-reference-kubo will not start without it."
     fi
     COMPOSE+=(-f docker-compose.ipfs-reference.yml)
+    # The origin and the enroller run the core image. On a source-built
+    # installation that is the local build, exactly as for api and worker;
+    # without this they would pull a published image the api is not running.
+    if is_true "$(env_get VIDRA_SOURCE_BUILD false)"; then
+      COMPOSE+=(-f docker-compose.ipfs-reference-source.yml)
+    fi
     reference_profile=ipfs-reference
   fi
 

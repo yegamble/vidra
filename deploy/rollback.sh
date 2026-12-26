@@ -317,22 +317,25 @@ require_embedded_migrate_tag VIDRA_SEARCH_TAG "$SEARCH_TAG"
 # breaks the IPFS side, not the site, so the operator may knowingly accept it.
 # A core tag semver_ge cannot parse (rc 2) is reported as UNCHECKABLE, not as
 # older, exactly as require_embedded_migrate_tag separates the two; the same
-# override covers it. An empty floor (no such core released yet) is not
-# checked.
+# override covers it. An EMPTY floor means no released core can run the
+# profile at all (deploy/lib.sh says why), so it refuses the same way: this
+# tree's overlay would start the enroller on the rollback target.
 ipfs_reference_floor_gate() {
   local rc=0 finding
   is_true "$(env_get IPFS_REFERENCE_ENABLED false)" || return 0
   [ -n "$CORE_TAG" ] || return 0
-  if [ -z "${MIN_IPFS_REFERENCE_CORE_TAG:-}" ]; then
-    log "ipfs-reference check: MIN_IPFS_REFERENCE_CORE_TAG is unset (no core release with the reference enroller is recorded) — not checked"
-    return 0
+  local floor="${MIN_IPFS_REFERENCE_CORE_TAG:-}"
+  if [ -n "$floor" ]; then
+    semver_ge "$CORE_TAG" "$floor" || rc=$?
+  else
+    rc=3
   fi
-  semver_ge "$CORE_TAG" "$MIN_IPFS_REFERENCE_CORE_TAG" || rc=$?
   local consequence="nothing maintains the node while it runs: a video unpublished, made private or removed in that time is not withdrawn from it and stays readable at /ipfs/* until a newer core removes its blocks."
   case "$rc" in
     0) return 0 ;;
-    2) finding="IPFS_REFERENCE_ENABLED=true, and core ${CORE_TAG} is not a vMAJOR.MINOR.PATCH tag, so whether it reaches ${MIN_IPFS_REFERENCE_CORE_TAG} (the first core with the reference node's enroller and origin) could not be checked. If it is older, ${consequence}" ;;
-    *) finding="IPFS_REFERENCE_ENABLED=true, and core ${CORE_TAG} is older than ${MIN_IPFS_REFERENCE_CORE_TAG}, the first core with the reference node's enroller and origin. That core runs neither, so ${consequence}" ;;
+    2) finding="IPFS_REFERENCE_ENABLED=true, and core ${CORE_TAG} is not a vMAJOR.MINOR.PATCH tag, so whether it reaches ${MIN_IPFS_REFERENCE_CORE_TAG} (the first core that can run the reference profile) could not be checked. If it is older, ${consequence}" ;;
+    3) finding="IPFS_REFERENCE_ENABLED=true, and no released vidra-core can run the reference profile (MIN_IPFS_REFERENCE_CORE_TAG in deploy/lib.sh is empty): core ${CORE_TAG} enrols videos on the node and cannot withdraw them, or runs no enroller at all. Either way ${consequence}" ;;
+    *) finding="IPFS_REFERENCE_ENABLED=true, and core ${CORE_TAG} is older than ${MIN_IPFS_REFERENCE_CORE_TAG}, the first core that can run the reference profile: an older one runs no enroller, or one that cannot withdraw a video. So ${consequence}" ;;
   esac
   if [ "$ALLOW_IPFS_REFERENCE_BELOW_FLOOR" -eq 1 ]; then
     log "WARNING: ${finding} --allow-ipfs-reference-below-floor was given, so this rollback proceeds."

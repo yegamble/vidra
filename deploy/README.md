@@ -2030,8 +2030,9 @@ intend to repair with `migrate force` afterwards.
 the one named by `--ipfs-reference-archive`, just before start-up. A missing
 or unusable archive only warns. The node then keeps what its volume holds;
 on a new host it starts with a new identity and nothing pinned. Nothing
-re-adds pinned videos from the database today: the enroller meant to do it
-is not shipped yet. An archive named by hand whose timestamp is not the
+re-adds pinned videos from the database: the enroller enrols videos its
+ledger has no row for and does not re-check a row it already marked pinned,
+so such a node keeps answering 404 for them. An archive named by hand whose timestamp is not the
 dump's (or cannot be read from either name) is restored with a warning: the
 database's pin ledger and the node's pins may then disagree. Passing
 `--ipfs-reference-archive` with `IPFS_REFERENCE_ENABLED` off warns that
@@ -2835,3 +2836,101 @@ no network.
 See [IPFS-MANAGER.md](IPFS-MANAGER.md) for the host manager, admin control boundary,
 capacity policy, gateway authorization, and recovery. It is opt-in and leaves
 B2 authoritative; it does not bulk-publish an existing catalogue.
+
+## Optional reference IPFS node (verified playback)
+
+Off by default (`IPFS_REFERENCE_ENABLED=false`); with it off the stack is
+unchanged. With it on, three more containers run on internal networks:
+
+| Container | What it does | Reaches |
+|---|---|---|
+| `ipfs-reference-kubo` | This instance's own Kubo node. It stores references, not copies: every media byte is read back from your storage. No swarm, no peers. | the origin; Caddy reaches it |
+| `ipfs-reference-origin` | The only thing the node reads media through. It serves an object only while its video is still public and enrolled. | Postgres (its own login), your storage |
+| `ipfs-reference-enroll` | Adds each eligible public video to the node, and removes it again when it stops being public. | Postgres, your storage, the node's RPC |
+
+Caddy then serves `/ipfs/*` on your site from the node: raw blocks and CAR
+files only, which the viewer's browser checks against the hash in the address.
+It is a way to check what is served. It adds no capacity and no peers.
+
+**Not usable yet.** `deploy.sh` refuses `IPFS_REFERENCE_ENABLED=true` until a
+vidra-core release that can remove a video from the node is recorded
+(`MIN_IPFS_REFERENCE_CORE_TAG` in `deploy/lib.sh`, empty in this tree). The
+steps below are for that release onward.
+
+### Turning it on
+
+1. **Token file** for the node's RPC, readable by uid 1000:
+
+   ```bash
+   umask 077; openssl rand -hex 32 > /etc/vidra/ipfs-reference-rpc.token
+   chown 1000 /etc/vidra/ipfs-reference-rpc.token
+   ```
+
+2. **A Postgres login for the origin.** The group role
+   `vidra_ipfs_reference_origin` comes from a vidra-core migration; the login
+   is yours to create, and the origin refuses to start on any login that can
+   do more. Use a URL-safe password (`[A-Za-z0-9_-]`):
+
+   ```bash
+   ./deploy/compose.sh exec -T postgres psql -U vidra -d vidra -v ON_ERROR_STOP=1 <<'SQL'
+   CREATE ROLE vidra_origin LOGIN PASSWORD 'CHANGE_ME';
+   GRANT vidra_ipfs_reference_origin TO vidra_origin;
+   SQL
+   ```
+
+   Roles belong to the Postgres cluster, not the database: after a restore
+   onto a new cluster, run these two statements again.
+
+3. **In `env/production.env`:**
+
+   ```bash
+   IPFS_REFERENCE_ENABLED=true
+   IPFS_REFERENCE_RPC_TOKEN_FILE=/etc/vidra/ipfs-reference-rpc.token
+   IPFS_REFERENCE_ORIGIN_DATABASE_URL=postgres://vidra_origin:CHANGE_ME@postgres:5432/vidra?sslmode=disable
+   IPFS_VERIFIED_PLAYBACK=false
+   ```
+
+4. `./deploy/deploy.sh`, then check before any viewer is sent there:
+
+   ```bash
+   ./deploy/compose.sh ps ipfs-reference-kubo ipfs-reference-origin ipfs-reference-enroll
+   ./deploy/compose.sh logs --tail=20 ipfs-reference-enroll     # "pass done" every interval
+   ./deploy/compose.sh exec -T postgres psql -U vidra -d vidra -Atc \
+     "select state, last_error_code, count(*) from ipfs_reference_pins group by 1, 2"
+   ```
+
+   A video is enrolled only once it has been public for the hold-back period
+   (7 days by default), so on a new instance `pinned` can stay at zero for a
+   week. An existing public catalogue older than that starts enrolling at
+   once, up to the daily budget.
+
+5. Set `IPFS_VERIFIED_PLAYBACK=true` and deploy again. `GET /api/v1/instance`
+   then reports `ipfs_playback.reference_enrolment: true`, and a playback
+   session for an enrolled video carries `ipfs_verified`.
+
+The owner's settings for it are instance settings (Admin, or
+`PATCH /api/v1/admin/instance-settings`): `ipfs_reference_holdback_days`
+(default 7), `ipfs_reference_daily_budget_bytes` (default 25 GiB of reads from
+your storage per day) and `ipfs_reference_gateway_bytes_per_second`.
+
+### What to know before relying on it
+
+- **Upgrading an instance that already ran the node alone.** The origin
+  network gains an address range, so Compose recreates it and restarts the
+  node once (seen with Compose 5.8.1). If an older Compose instead reports the
+  origin's address as already in use, stop the node, remove the network
+  (`docker network rm <project>_ipfs-ref-origin`) and deploy again.
+- **Local storage, first boot.** The origin mounts the media volume read-only
+  and exits once if the media root does not exist yet (a brand-new install);
+  it restarts by itself after the api has created it.
+- **Turning it off** closes `/ipfs/*` at the next deploy but does not stop the
+  containers; `env/production.env.example` has the two commands. The node's
+  volume and the ledger stay.
+- **Rolling back** to a core older than the floor is refused while the profile
+  is on (`rollback.sh --allow-ipfs-reference-below-floor` overrides): an older
+  core does not maintain the node.
+- **Acceptance.** `tests/ipfs-reference-smoke.mjs` drives a live stack: upload,
+  enrolment, every block read through `/ipfs/*` and hash-checked, bytes
+  compared with the normal HLS route, the gateway's rules, then the video made
+  private and every block gone. Its header lists what it does not prove (no
+  browser, one small video, hold-back set to 0).

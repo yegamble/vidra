@@ -1,0 +1,14 @@
+# The reference profile on a source-built installation (VIDRA_SOURCE_BUILD=true
+# with IPFS_REFERENCE_ENABLED=true; deploy/lib.sh adds this file after
+# docker-compose.ipfs-reference.yml).
+#
+# The origin and the enroller run the core image. docker-compose.source.yml
+# points api, worker and migrate at the local build; without the same alias
+# here these two would pull the published image for the tag, and the node
+# would be maintained by code the api is not running.
+x-source-core: &source-core
+  image: vidra-source.invalid/local/vidra-core:${VIDRA_CORE_TAG:?}-${VIDRA_SOURCE_CORE_ID:?}
+  pull_policy: never
+services:
+  ipfs-reference-origin: *source-core
+  ipfs-reference-enroll: *source-core

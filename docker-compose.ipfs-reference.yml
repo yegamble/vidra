@@ -11,10 +11,27 @@
 # browser hash-checks. Every byte still comes from this host and its storage;
 # nothing here offloads delivery or reaches other IPFS peers.
 #
-# THIS FILE IS PART 1. It runs the node and opens the same-origin /ipfs/* route
-# to it. Nothing enrols content yet: the origin and the enroller join in a later
-# overlay change, so until then the node is empty and the route answers with
-# what an empty node holds.
+# Three services, all behind the profile:
+#   ipfs-reference-kubo    the node. Holds directory and file metadata; every
+#                          media byte is a URL reference to the origin.
+#   ipfs-reference-origin  the node's only way to the bucket. Serves one object
+#                          range only while the ledger in Postgres approves it.
+#   ipfs-reference-enroll  the only holder of the node's add-capable token.
+#                          Enrols eligible videos into the node and withdraws
+#                          (pin AND blocks) the ones that stop being eligible.
+# The origin and the enroller are subcommands of the vidra-core api binary and
+# run from the SAME image tag as api (VIDRA_CORE_TAG), each with only the
+# variables its own loader reads (vidra-core internal/config
+# IPFSReferenceOriginKeys / IPFSReferenceEnrollKeys). On a source-built
+# installation docker-compose.ipfs-reference-source.yml points both at the
+# local build. deploy.sh refuses the profile on a core older than
+# MIN_IPFS_REFERENCE_CORE_TAG (deploy/lib.sh): the subcommands exist from
+# v0.7.45, but no release up to v0.7.58 can withdraw a video again.
+#
+# What the profile does NOT turn on: the playback-session field. A viewer is
+# offered verified playback only when IPFS_VERIFIED_PLAYBACK=true is ALSO set
+# in the env file (read by api and worker through vidra-core's compose file).
+# Enrol first, look at the ledger on the admin system page, then set it.
 #
 # Networks — the isolation is the point, so each one has exactly the members
 # it needs, every one is `internal` (no route off the host), and the node is
@@ -22,19 +39,61 @@
 # cannot reach it at all):
 #   ipfs-ref-gw      node + caddy. The node's gateway listens on its address
 #                    here and nowhere else.
-#   ipfs-ref-rpc     node + (later) the enroller. The RPC listens on the node's
+#   ipfs-ref-rpc     node + the enroller. The RPC listens on the node's
 #                    address here and nowhere else. Caddy, api and worker never
 #                    join it, and the RPC token file is mounted into the node
-#                    (and later the enroller) only, never into api or worker.
+#                    and the enroller only, never into api or worker.
 #                    MEMBERSHIP of this network is the control: the token only
 #                    gates /api/v0, and the same listener also serves debug,
 #                    metrics and log endpoints that take no token.
-#   ipfs-ref-origin  node + (later) the origin, which the node reads blocks
-#                    from by URL.
-# Each network has a fixed subnet. The node's two listening addresses are
-# static, outside the `ip_range` Docker hands out dynamically, so a container
-# that joins first can never take them. All of it is overridable from the env
-# file in case these ranges collide with a network on the host.
+#   ipfs-ref-origin  node + the origin, which the node reads blocks from by
+#                    URL. The origin listens on its address here and nowhere
+#                    else.
+# The origin and the enroller ALSO sit on the project's default network. They
+# need Postgres, and with STORAGE_BACKEND=s3 the bucket, and an `internal`
+# network has no route to either. Neither listens there: the origin binds its
+# ipfs-ref-origin address only, and the enroller has no listener at all.
+# Each network has a fixed subnet. The three listening addresses (the node's
+# RPC and gateway, the origin's) are static, outside the `ip_range` Docker
+# hands out dynamically, so a container that joins first can never take them.
+# All of it is overridable from the env file in case these ranges collide with
+# a network on the host.
+
+# What the origin and the enroller share: the release image, and the same
+# no-capabilities envelope as the node. `read_only` because neither writes a
+# file: both read the bucket (or the media volume) and talk to Postgres.
+x-reference-core: &reference-core
+  image: ${VIDRA_IMAGE_REGISTRY:-ghcr.io}/${VIDRA_IMAGE_OWNER:-yegamble}/vidra-core:${VIDRA_CORE_TAG:?VIDRA_CORE_TAG is required (e.g. v0.1.0) so deploys and rollbacks are reproducible}
+  pull_policy: always
+  profiles: [ipfs-reference]
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "5"
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  stop_grace_period: 30s
+
+# The primary store, with the same meanings as for api. Both services only
+# READ it. IPFS_REFERENCE_S3_ACCESS_KEY / _SECRET_KEY let you hand them a
+# read-only bucket key; unset, they fall back to the api's read-write one.
+x-reference-storage: &reference-storage
+  STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
+  STORAGE_LOCAL_ROOT: ${STORAGE_LOCAL_ROOT:-/app/data/media}
+  STORAGE_S3_ENDPOINT: ${STORAGE_S3_ENDPOINT:-}
+  STORAGE_S3_READ_ENDPOINT: ${STORAGE_S3_READ_ENDPOINT:-}
+  STORAGE_S3_BUCKET: ${STORAGE_S3_BUCKET:-}
+  STORAGE_S3_ACCESS_KEY: ${IPFS_REFERENCE_S3_ACCESS_KEY:-${STORAGE_S3_ACCESS_KEY:-}}
+  STORAGE_S3_SECRET_KEY: ${IPFS_REFERENCE_S3_SECRET_KEY:-${STORAGE_S3_SECRET_KEY:-}}
+  STORAGE_S3_REGION: ${STORAGE_S3_REGION:-}
+  STORAGE_S3_USE_SSL: ${STORAGE_S3_USE_SSL:-true}
+  STORAGE_S3_FORCE_PATH_STYLE: ${STORAGE_S3_FORCE_PATH_STYLE:-false}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  LOG_FORMAT: ${LOG_FORMAT:-json}
+
 services:
   ipfs-reference-kubo:
     # Pinned by digest (the multi-arch index of v0.43.2). The version must
@@ -90,6 +149,98 @@ services:
       start_period: 20s
       retries: 3
 
+  # The origin: `api ipfs-reference-origin`. The node reads every media byte
+  # through it, one closed range of at most 1 MiB per request, and it answers
+  # only while the ledger approves the object (an approval is cached for at
+  # most 10 s). It holds no Kubo credential and is not on the RPC network.
+  #
+  # THE SERVICE NAME AND PORT ARE FROZEN: every block reference the node stores
+  # is `http://ipfs-reference-origin:8785/v1/references/...` (see the
+  # ipfs-ref-origin network below).
+  ipfs-reference-origin:
+    <<: *reference-core
+    command: ["ipfs-reference-origin"]
+    cpus: ${IPFS_REFERENCE_ORIGIN_CPUS:-0.5}
+    mem_limit: ${IPFS_REFERENCE_ORIGIN_MEM_LIMIT:-256m}
+    environment:
+      <<: *reference-storage
+      # ITS OWN LOGIN, never the api's DATABASE_URL: a member of the group role
+      # vidra_ipfs_reference_origin (migrations 0203/0204) and nothing else. It
+      # can read the reference ledger, the eligibility view and the settings,
+      # and add to today's byte counts; it cannot read users or write the
+      # ledger. The origin REFUSES to start on a broader login (the api's, the
+      # migrator's, a superuser's), so pointing this at the api's DSN fails
+      # closed. deploy/README.md, "Reference IPFS node", has the two SQL lines
+      # that create the login.
+      DATABASE_URL: ${IPFS_REFERENCE_ORIGIN_DATABASE_URL:?set IPFS_REFERENCE_ORIGIN_DATABASE_URL to the DSN of the reference origin's own Postgres login (deploy/README.md, Reference IPFS node)}
+      # A literal private address: the origin refuses a wildcard, a hostname
+      # or a public address. This is its static address on ipfs-ref-origin.
+      IPFS_REFERENCE_ORIGIN_ADDR: ${IPFS_REFERENCE_ORIGIN_IP:-172.30.83.2}:8785
+    volumes:
+      # STORAGE_BACKEND=local reads the media volume; read-only, because the
+      # origin only reads. Unused with s3.
+      - media_data:/app/data:ro
+    networks:
+      default: {}
+      ipfs-ref-origin:
+        ipv4_address: ${IPFS_REFERENCE_ORIGIN_IP:-172.30.83.2}
+    # The image's healthcheck asks for the api's /healthz on 127.0.0.1:8080,
+    # which this role never serves. The origin has one route, and opens its
+    # listener only after its first byte-count write to Postgres succeeded, so
+    # "it answers 404 for a reference that cannot exist" means: the login
+    # works, the grants are in place, and the listener is on the right address.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -S -q -O /dev/null \"http://$${IPFS_REFERENCE_ORIGIN_ADDR}/v1/references/healthcheck/healthcheck\" 2>&1 | grep -q ' 404 '"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  # The enroller: `api ipfs-reference-enroll`. One loop under a database lock:
+  # withdraw what left the eligibility view (pin and blocks), then enrol what
+  # the hold-back and the daily budget allow. The hold-back days and the
+  # budget are admin settings and apply on the next pass.
+  ipfs-reference-enroll:
+    <<: *reference-core
+    command: ["ipfs-reference-enroll"]
+    # uid 1000 is the OWNER of the RPC token file (it is the node's uid, and
+    # the file is mode 0600: the enroller refuses a token file anyone else can
+    # read). gid 10001 is the vidra-core image's group, which is what lets it
+    # read a STORAGE_BACKEND=local media volume (directories 0750, files 0640,
+    # owned by 10001:10001).
+    user: "1000:10001"
+    cpus: ${IPFS_REFERENCE_ENROLL_CPUS:-1.0}
+    mem_limit: ${IPFS_REFERENCE_ENROLL_MEM_LIMIT:-512m}
+    environment:
+      <<: *reference-storage
+      # The application database, as api uses it: the enroller writes the
+      # ledger. Same override-or-construct rule as vidra-core's compose file.
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-vidra}:${POSTGRES_PASSWORD:-}@postgres:5432/${POSTGRES_DB:-vidra}?sslmode=disable}
+      IPFS_REFERENCE_RPC_URL: http://${IPFS_REFERENCE_KUBO_RPC_IP:-172.30.82.2}:5001
+      IPFS_REFERENCE_RPC_TOKEN_FILE: /run/secrets/ipfs_reference_rpc_token
+      # How often a pass runs, and the longest one pass (and its withdrawal
+      # pass) may take before it is abandoned and retried.
+      IPFS_REFERENCE_ENROLL_INTERVAL: ${IPFS_REFERENCE_ENROLL_INTERVAL:-5m}
+      IPFS_REFERENCE_ENROLL_PASS_TIMEOUT: ${IPFS_REFERENCE_ENROLL_PASS_TIMEOUT:-1h}
+    volumes:
+      - media_data:/app/data:ro
+    secrets:
+      - source: ipfs_reference_rpc_token
+        target: ipfs_reference_rpc_token
+    networks:
+      default: {}
+      ipfs-ref-rpc: {}
+    depends_on:
+      ipfs-reference-kubo:
+        condition: service_healthy
+      ipfs-reference-origin:
+        condition: service_started
+    # No listener, so nothing to probe; the image's baked /healthz probe could
+    # never pass. Its liveness is the `ipfs_reference_ledger` component on the
+    # admin system page, which reads the enroller's heartbeat.
+    healthcheck:
+      disable: true
+
   caddy:
     # `default` must stay listed: naming any network replaces the implicit one,
     # and Caddy would lose api and frontend.
@@ -125,12 +276,14 @@ networks:
     ipam:
       config:
         - subnet: ${IPFS_REFERENCE_ORIGIN_SUBNET:-172.30.83.0/28}
+          ip_range: ${IPFS_REFERENCE_ORIGIN_IP_RANGE:-172.30.83.8/29}
 
 volumes:
   ipfs_reference_repo:
 
 secrets:
-  # Must be readable by uid 1000 (the node's user); the bytes are a 40-128
-  # character [A-Za-z0-9_-] bearer token. Never mounted into api or worker.
+  # Owned by uid 1000 (the node's user, and the enroller's), mode 0600; the
+  # bytes are a 40-128 character [A-Za-z0-9_-] bearer token. Mounted into the
+  # node and the enroller only, never into api, worker or the origin.
   ipfs_reference_rpc_token:
     file: ${IPFS_REFERENCE_RPC_TOKEN_FILE:?set IPFS_REFERENCE_RPC_TOKEN_FILE to the reference node RPC token file}

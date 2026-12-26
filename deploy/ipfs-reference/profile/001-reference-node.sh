@@ -128,10 +128,16 @@ set_json Experimental.FilestoreEnabled false
 
 # The token reaches the enroller's calls only. AllowedPaths are PREFIXES, so
 # each pin command is listed rather than /api/v0/pin (which would also allow
-# pin/remote, pin/update and pin/verify). /api/v0/refs also admits
-# /api/v0/refs/local.
+# pin/remote, pin/update and pin/verify).
+# block/get is how the withdrawal sweep lists a dag-pb node's links: it reads
+# that one block from this node's own store and opens nothing else. `refs` is
+# deliberately NOT allowed: Kubo's refs fetches every child it prints, so on
+# this node it reads each media chunk back through the origin, and once a
+# video is withdrawn the origin refuses those reads and the listing fails for
+# good (found live against 0.43.2; vidra-core before the release that uses
+# block/get could never finish a withdrawal for that reason).
 placeholder=VIDRA_REFERENCE_RPC_TOKEN_PLACEHOLDER
-set_json API.Authorizations "{\"vidra-reference-enroller\":{\"AuthSecret\":\"bearer:${placeholder}\",\"AllowedPaths\":[\"/api/v0/add\",\"/api/v0/pin/add\",\"/api/v0/pin/ls\",\"/api/v0/pin/rm\",\"/api/v0/refs\",\"/api/v0/block/rm\",\"/api/v0/filestore/ls\"]}}"
+set_json API.Authorizations "{\"vidra-reference-enroller\":{\"AuthSecret\":\"bearer:${placeholder}\",\"AllowedPaths\":[\"/api/v0/add\",\"/api/v0/pin/add\",\"/api/v0/pin/ls\",\"/api/v0/pin/rm\",\"/api/v0/block/get\",\"/api/v0/block/rm\",\"/api/v0/filestore/ls\"]}}"
 # Substitute the token from the secret file. awk reads the token file first
 # (NR == FNR), so the bytes travel file -> awk -> file and never through argv.
 # Exactly one substitution, or the placeholder (an AuthSecret anyone could

@@ -447,12 +447,18 @@ class RollbackIpfsReferenceFloorTests(unittest.TestCase):
         code, out = self.gate(core='')
         self.assertEqual(code, 0, out)
 
-    def test_an_unset_floor_means_no_check_and_says_so(self):
-        """No released core carries the enroller yet, so the shipped value is
-        empty; an empty floor must never refuse."""
+    def test_an_unset_floor_refuses_like_a_core_below_it(self):
+        """The shipped value is empty because no released core can withdraw a
+        video from the node. This tree's overlay would start the enroller on
+        the rollback target, so an empty floor is a refusal, not "unchecked"."""
         code, out = self.gate(floor='')
+        self.assertNotEqual(code, 0, out)
+        self.assertNotIn('reached', out)
+        self.assertIn('no released vidra-core can run the reference profile', out)
+        self.assertIn('--allow-ipfs-reference-below-floor', out)
+        code, out = self.gate(floor='', allow='1')
         self.assertEqual(code, 0, out)
-        self.assertIn('not checked', out)
+        self.assertIn('WARNING', out)
 
     def test_the_gate_runs_before_the_env_file_is_rewritten(self):
         source = (DEPLOY / 'rollback.sh').read_text()
@@ -463,7 +469,52 @@ class RollbackIpfsReferenceFloorTests(unittest.TestCase):
                         code.index('env_set_key VIDRA_CORE_TAG'))
         lib = (DEPLOY / 'lib.sh').read_text()
         self.assertRegex(lib, r'\nMIN_IPFS_REFERENCE_CORE_TAG=""\n',
-                         'no core release carries the feature yet: the floor stays unset')
+                         'no core release can withdraw from the node yet: the floor stays unset')
+
+
+class DeployIpfsReferenceFloorTests(unittest.TestCase):
+    """deploy.sh starts the origin and the enroller from the core image, so it
+    refuses the profile on a core that cannot maintain the node."""
+
+    def gate(self, enabled='true', core='v0.7.58', floor='v0.8.0'):
+        script = ('set -euo pipefail\n'
+                  f'MIN_IPFS_REFERENCE_CORE_TAG="{floor}"\nENV_FILE=env/production.env\n'
+                  "die() { printf '[deploy] ERROR: %s\\n' \"$*\" >&2; exit 1; }\n"
+                  f"env_get() {{ printf '%s' '{enabled}'; }}\n"
+                  "is_true() { [ \"$1\" = true ]; }\n"
+                  + extract('deploy.sh', 'semver_ge')
+                  + extract('deploy.sh', 'require_ipfs_reference_core')
+                  + f'\nrequire_ipfs_reference_core "{core}"\necho reached\n')
+        p = subprocess.run(['bash', '-c', script], capture_output=True, text=True,
+                           env={'PATH': '/usr/bin:/bin'})
+        return p.returncode, p.stdout + p.stderr
+
+    def test_an_unset_floor_refuses_the_profile(self):
+        code, out = self.gate(floor='')
+        self.assertNotEqual(code, 0, out)
+        self.assertNotIn('reached', out)
+        self.assertIn('IPFS_REFERENCE_ENABLED=false', out)
+        self.assertIn('Nothing was changed', out)
+
+    def test_a_core_below_the_floor_is_refused(self):
+        code, out = self.gate()
+        self.assertNotEqual(code, 0, out)
+        self.assertIn('v0.8.0', out)
+        self.assertIn('VIDRA_CORE_TAG=v0.7.58', out)
+
+    def test_at_or_above_the_floor_passes(self):
+        for core in ('v0.8.0', 'v0.9.1'):
+            self.assertEqual(self.gate(core=core)[0], 0, core)
+
+    def test_the_profile_off_is_never_blocked(self):
+        for floor in ('', 'v0.8.0'):
+            code, out = self.gate(enabled='false', floor=floor)
+            self.assertEqual((code, out.strip()), (0, 'reached'), floor)
+
+    def test_the_gate_runs_before_anything_changes(self):
+        source = (DEPLOY / 'deploy.sh').read_text()
+        self.assertLess(source.index('\nrequire_ipfs_reference_core "$(env_get VIDRA_CORE_TAG'),
+                        source.index('step "1/6 pre-deploy database dump"'))
 
 
 if __name__ == '__main__':

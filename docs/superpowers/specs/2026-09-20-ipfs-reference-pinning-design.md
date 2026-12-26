@@ -311,6 +311,51 @@ on top of 0194's eligibility view, and two subcommands of the api binary):
 
 No owner decision on any of these is recorded here.
 
+### 0.7.1 Update, 2026-12-26: the profile was run live for the first time
+
+0.6 and 0.7 are a snapshot of 2026-12-06 and are left as written. What changed
+since, and what a first live run found. *Lab* below means one host, the
+production Compose chain plus the `ipfs-reference` profile, the digest-pinned
+Kubo 0.43.2, local media storage, and a vidra-core binary **built from
+source** (the published images could not be pulled there), driven by
+`tests/ipfs-reference-smoke.mjs`.
+
+- **The origin and the enroller are in Compose** (`docker-compose.ipfs-reference.yml`),
+  and vidra-core wires the withdrawal sweep into the enroller from v0.7.45. The
+  two "no enroller service" entries above and "the sweep is not wired" are
+  closed.
+- **Enrolment and verified reads work on core v0.7.58.** One 8-second 720p
+  video: enrolled within one pass of publishing, 36 blocks read through
+  `/ipfs/*` and hash-checked, 23 files byte-identical to the HLS route (four
+  of them larger than one 1 MiB chunk), and the gateway's rules held (raw and
+  CAR only, GET/HEAD only, `private, no-store`).
+- **Withdrawal does not work on any released core (v0.7.45 to v0.7.58).** The
+  sweep lists a tree with Kubo's `refs`, which fetches every child it prints;
+  on this node that reads each media chunk through the origin, and the origin
+  refuses a withdrawn video. The row stays `withdrawing` with `walk_failed`,
+  the pin stays, and the blocks the node stores itself stay readable. The 0.7
+  warning therefore still stands for every released core: **security, needs
+  owner attention before `/ipfs/*` is opened on any instance.** The fix
+  (vidra-core #64 and #65: read the node's own block instead) is not merged
+  or released at the time of writing. With it, in the same lab, the row ended
+  `withdrawn` on the next pass and none of the 36 blocks was readable.
+- **So the profile cannot be turned on yet.** `MIN_IPFS_REFERENCE_CORE_TAG`
+  is empty, which `deploy.sh` and `rollback.sh` now read as "no release can
+  run it" and refuse. It is set when the first release with the fix is
+  recorded. The node's RPC allowlist swapped `refs` for `block/get`.
+- **Enrolling a video read it about four times from storage** (measured once:
+  43,957,543 bytes charged to the daily budget for a 10,368,539-byte tree).
+  Why was not traced. On a metered bucket the 25 GiB/day default is then
+  roughly 6 GiB of video a day.
+- **A row marked `pinned` is never re-checked against the node.** A node that
+  lost its repo (a new host without the archive) answers 404 for videos the
+  ledger still calls pinned, and nothing re-adds them.
+
+Still not proven by anything: a browser playing through the verified loader
+against this profile; an S3 bucket behind the origin and the enroller (the lab
+used local storage); the published images; more than one small video; a
+hold-back other than 0; the daily budget running out.
+
 ### 0.8 Passages below that the 2026-12-05 rulings supersede
 
 | Where | What it said | Now |
