@@ -305,11 +305,14 @@ SEALED = {
 REQUIRED_SEALED = {'account_actor_keys', 'channel_actor_keys'}
 
 # Tables a migration creates that the drill deliberately does NOT fingerprint,
-# as `table: (core schema version that created it, why)`. Empty today: every
-# table 0147-0186 added carries something a restore must reproduce. It exists so
+# as `table: (core schema version that created it, why)`. It exists so
 # that "pure ephemeral state, nothing worth asserting" is a diff-visible
 # decision with a reason attached, never a silent omission.
-EXCLUDED_TABLES = {}
+EXCLUDED_TABLES = {
+    'trending_videos': (212, 'derived feed order, rewritten every few minutes by a leader-gated '
+                             'worker and empty on smaller instances; losing it costs one refresh'),
+    'popular_videos': (213, 'derived feed order, on the same terms as trending_videos'),
+}
 
 # What "audited" means: one line per core schema version from the floor upward,
 # naming the tables that version's migration CREATEs (an empty tuple when it
@@ -395,6 +398,12 @@ TABLES_ADDED = {
     # 0207-0208 reviewed at core 29e923fd (v0.7.51).
     207: ('e2ee_recovery', 'e2ee_recovery_items'),
     208: (),  # Adds s3_upload_id and s3_checksum to existing upload_sessions.
+    # 0209-0213 reviewed at core 6c77bc42 (v0.7.59).
+    209: (),  # Indexes for the signed-in feed.
+    210: (),  # Index for the channel page listing.
+    211: (),  # Trigram indexes for local search.
+    212: ('trending_videos',),
+    213: ('popular_videos',),
 }
 CATALOGUE_AUDITED_THROUGH = max(TABLES_ADDED)
 # Receiver authority is not disposable inbox/cache state. Compare whole rows:
