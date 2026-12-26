@@ -126,6 +126,25 @@ require_embedded_migrate_tag() {
   die "$what=$tag is older than $MIN_EMBEDDED_MIGRATE_TAG, the first release whose image carries the embedded 'migrate' subcommand. docker-compose.prod.yml runs the migration one-shots from the SERVICE image with the command 'migrate up'; an older binary ignores those arguments and starts the API server instead, so the one-shot never exits and this run would HANG (on 'run --rm migrate' here, or on the api/search service_completed_successfully edges during 'up -d') rather than fail. Use $MIN_EMBEDDED_MIGRATE_TAG or newer. Going further back means also checking out that release's compose files, which drove the golang-migrate CLI container instead."
 }
 
+# THE REFERENCE-NODE FLOOR (MIN_IPFS_REFERENCE_CORE_TAG, deploy/lib.sh): with
+# IPFS_REFERENCE_ENABLED=true the profile's origin and enroller run from the
+# core image, so a core that cannot withdraw a video must not be started with
+# the profile on. An older core either has no such subcommands (the two
+# services restart forever) or enrols videos it can never take off the node
+# again. It only ever stops an instance that turned the profile on; called
+# after require_embedded_migrate_tag, so the tag is already semver-shaped.
+require_ipfs_reference_core() {
+  local tag="$1" rc=0
+  is_true "$(env_get IPFS_REFERENCE_ENABLED false)" || return 0
+  [ -n "$tag" ] || return 0
+  local remedy="Set IPFS_REFERENCE_ENABLED=false in $ENV_FILE and deploy again (the /ipfs/* route closes when Caddy is recreated; the node's volume is kept). Nothing was changed."
+  if [ -z "${MIN_IPFS_REFERENCE_CORE_TAG:-}" ]; then
+    die "REFUSED: IPFS_REFERENCE_ENABLED=true, but no vidra-core release can run the reference profile yet: released cores enrol a video on the node and cannot withdraw it, so a video later made private or removed would stay readable at /ipfs/*. This tree enables the profile from the first release that can (MIN_IPFS_REFERENCE_CORE_TAG in deploy/lib.sh, empty here). $remedy"
+  fi
+  semver_ge "$tag" "$MIN_IPFS_REFERENCE_CORE_TAG" || rc=$?
+  [ "$rc" -eq 0 ] || die "REFUSED: IPFS_REFERENCE_ENABLED=true needs vidra-core $MIN_IPFS_REFERENCE_CORE_TAG or newer, and VIDRA_CORE_TAG=$tag is older: that core cannot withdraw a video from the reference node, so one later made private or removed would stay readable at /ipfs/*. Pin a newer release (./deploy/pin-release.sh), or: $remedy"
+}
+
 # THE FIVE TLS MODES, validated once and named in one place. Every check below
 # that behaves differently per topology reads $TLS_MODE, and none of them
 # re-litigates which spellings exist:
@@ -518,6 +537,7 @@ require_scanner_profile
 # (no migrator, no checkout on a bundle tree) reaches the digest comparison.
 require_embedded_migrate_tag VIDRA_CORE_TAG   "$(env_get VIDRA_CORE_TAG '')"
 require_embedded_migrate_tag VIDRA_SEARCH_TAG "$(env_get VIDRA_SEARCH_TAG '')"
+require_ipfs_reference_core "$(env_get VIDRA_CORE_TAG '')"
 log "compose $(docker compose version --short), VIDRA_TLS_MODE=$TLS_MODE serving $(url_host "$(env_get PUBLIC_BASE_URL '')"), migrator tags >= $MIN_EMBEDDED_MIGRATE_TAG"
 
 # THE RELEASE MAPPING, and why it sits HERE: after the tag-shape gates above,

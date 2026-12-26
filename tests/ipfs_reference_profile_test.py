@@ -1,4 +1,4 @@
-"""The `ipfs-reference` Compose profile: the reference Kubo node, part 1.
+"""The `ipfs-reference` Compose profile: the node, its origin and its enroller.
 
 Rulings of 2026-12-05 (spec 2026-09-20 section 0.4): the gateway is on a network
 only Caddy joins, the RPC is never reachable from Caddy, api or worker, the
@@ -27,9 +27,24 @@ INIT = ROOT / 'deploy/ipfs-reference/profile/001-reference-node.sh'
 NETWORKS = ('ipfs-ref-gw', 'ipfs-ref-rpc', 'ipfs-ref-origin')
 SNIPPET = '/etc/caddy/ipfs-reference.caddy'
 TOKEN = 'A' * 48
+ORIGIN_DSN = 'postgres://vidra_origin:pw@postgres:5432/vidra?sslmode=disable'
+CORE = ('ipfs-reference-origin', 'ipfs-reference-enroll')
+# vidra-core internal/config IPFSReferenceOriginKeys / IPFSReferenceEnrollKeys:
+# each container gets what its loader reads and nothing else.
+STORAGE_KEYS = {'LOG_LEVEL', 'LOG_FORMAT', 'STORAGE_BACKEND', 'STORAGE_LOCAL_ROOT', 'STORAGE_S3_ENDPOINT',
+                'STORAGE_S3_READ_ENDPOINT', 'STORAGE_S3_BUCKET', 'STORAGE_S3_ACCESS_KEY',
+                'STORAGE_S3_SECRET_KEY', 'STORAGE_S3_REGION', 'STORAGE_S3_USE_SSL',
+                'STORAGE_S3_FORCE_PATH_STYLE', 'DATABASE_URL'}
+LOADER_KEYS = {
+    'ipfs-reference-origin': STORAGE_KEYS | {'IPFS_REFERENCE_ORIGIN_ADDR'},
+    'ipfs-reference-enroll': STORAGE_KEYS | {
+        'IPFS_REFERENCE_RPC_URL', 'IPFS_REFERENCE_RPC_TOKEN_FILE', 'IPFS_REFERENCE_ENROLL_INTERVAL',
+        'IPFS_REFERENCE_ENROLL_RETRY_FAILED_AFTER', 'IPFS_REFERENCE_ENROLL_RETRY_PERMANENT_AFTER',
+        'IPFS_REFERENCE_ENROLL_PASS_TIMEOUT'},
+}
 # Exactly what vidra-core internal/ipfsreference/kubo calls.
 ENROLLER_PATHS = ['/api/v0/add', '/api/v0/pin/add', '/api/v0/pin/ls', '/api/v0/pin/rm',
-                  '/api/v0/refs', '/api/v0/block/rm', '/api/v0/filestore/ls']
+                  '/api/v0/block/get', '/api/v0/block/rm', '/api/v0/filestore/ls']
 
 
 def overlay():
@@ -60,8 +75,15 @@ class OverlayShape(unittest.TestCase):
             self.assertEqual(len(spec['ipam']['config']), 1, name)
             self.assertIn('subnet', spec['ipam']['config'][0], name)
 
-    def test_only_caddy_and_kubo_are_touched(self):
-        self.assertEqual(set(overlay()['services']), {'ipfs-reference-kubo', 'caddy'})
+    def test_the_profile_adds_three_services_and_touches_only_caddy(self):
+        self.assertEqual(set(overlay()['services']), {'ipfs-reference-kubo', 'caddy', *CORE})
+        for name in CORE:
+            svc = overlay()['services'][name]
+            self.assertEqual(svc['profiles'], ['ipfs-reference'], name)
+            self.assertEqual(svc['cap_drop'], ['ALL'], name)
+            self.assertIs(svc['read_only'], True, name)
+            self.assertNotIn('ports', svc, name)
+            self.assertEqual(svc['command'], [name], name)
 
     def test_kubo_is_pinned_profiled_and_off_the_default_network(self):
         kubo = overlay()['services']['ipfs-reference-kubo']
@@ -77,10 +99,10 @@ class OverlayShape(unittest.TestCase):
         self.assertEqual(caddy['volumes'], [f'./deploy/Caddyfile.ipfs-gateway.on:{SNIPPET}:ro'])
         self.assertNotIn('secrets', caddy)
 
-    def test_token_secret_is_mounted_only_on_kubo(self):
+    def test_token_secret_is_mounted_only_on_the_node_and_the_enroller(self):
         services = overlay()['services']
-        holders = [name for name, svc in services.items() if svc.get('secrets')]
-        self.assertEqual(holders, ['ipfs-reference-kubo'])
+        holders = {name for name, svc in services.items() if svc.get('secrets')}
+        self.assertEqual(holders, {'ipfs-reference-kubo', 'ipfs-reference-enroll'})
         self.assertIn('ipfs_reference_rpc_token', overlay()['secrets'])
 
 
@@ -95,9 +117,10 @@ class RenderedProfile(unittest.TestCase):
             base.write_text(yaml.safe_dump({'services': {
                 'api': {'image': 'scratch'}, 'worker': {'image': 'scratch'},
                 'caddy': {'image': 'scratch', 'profiles': ['edge'], 'volumes': prod_caddy_volumes()},
-            }, 'volumes': {'caddy_data': {}, 'caddy_config': {}}}))
+            }, 'volumes': {'caddy_data': {}, 'caddy_config': {}, 'media_data': {}}}))
             env = {k: v for k, v in os.environ.items() if k in ('PATH', 'HOME', 'DOCKER_CONFIG')}
-            env.update({'IPFS_REFERENCE_RPC_TOKEN_FILE': str(token)}, **(extra_env or {}))
+            env.update({'IPFS_REFERENCE_RPC_TOKEN_FILE': str(token), 'VIDRA_CORE_TAG': 'v9.9.9',
+                        'IPFS_REFERENCE_ORIGIN_DATABASE_URL': ORIGIN_DSN}, **(extra_env or {}))
             out = subprocess.run(
                 compose_cli() + ['-p', 'ipfs-reference-test', '--project-directory', str(ROOT),
                                  '-f', str(base), '-f', str(ROOT / OVERLAY),
@@ -121,8 +144,8 @@ class RenderedProfile(unittest.TestCase):
 
     def test_only_named_services_may_join_each_network(self):
         # Membership IS the control on these networks. Allowed by name: kubo
-        # everywhere; caddy on gw; the future enroller on rpc; the origin,
-        # under the exact name every stored block reference uses, on origin.
+        # everywhere; caddy on gw; the enroller on rpc; the origin, under the
+        # exact name every stored block reference uses, on origin.
         allowed = {
             'ipfs-ref-gw': {'ipfs-reference-kubo', 'caddy'},
             'ipfs-ref-rpc': {'ipfs-reference-kubo', 'ipfs-reference-enroll'},
@@ -131,8 +154,7 @@ class RenderedProfile(unittest.TestCase):
         services = self.render()['services']
         for net, names in allowed.items():
             members = {name for name, svc in services.items() if net in (svc.get('networks') or {})}
-            self.assertLessEqual(members, names, net)
-            self.assertIn('ipfs-reference-kubo', members, net)
+            self.assertEqual(members, names, net)
         # Nothing else in the repo may name these networks.
         for compose in ROOT.glob('docker-compose*.yml'):
             if compose.name != OVERLAY:
@@ -155,21 +177,46 @@ class RenderedProfile(unittest.TestCase):
                 ipaddress.ip_network(ipam['subnet'])))
         self.assertNotEqual(kubo['networks']['ipfs-ref-gw']['ipv4_address'],
                             kubo['networks']['ipfs-ref-rpc']['ipv4_address'])
+        # The origin listens on a static address too. Without a dynamic range
+        # the node, which joins first, is handed that very address.
+        origin = model['services']['ipfs-reference-origin']
+        address = ipaddress.ip_address(origin['networks']['ipfs-ref-origin']['ipv4_address'])
+        self.assertEqual(origin['environment']['IPFS_REFERENCE_ORIGIN_ADDR'], f'{address}:8785')
+        ipam = model['networks']['ipfs-ref-origin']['ipam']['config'][0]
+        self.assertIn(address, ipaddress.ip_network(ipam['subnet']))
+        self.assertNotIn(address, ipaddress.ip_network(ipam['ip_range']))
 
-    def test_origin_service_name_can_join_the_origin_network(self):
+    def test_origin_and_enroller_get_only_what_their_loaders_read(self):
         # Every stored block reference is http://ipfs-reference-origin:8785/...
-        # (vidra-core params.go OriginBase, core#701). The next overlay change
-        # adds that service; the name must be free and the network joinable.
-        self.assertNotIn('ipfs-reference-origin', overlay()['services'])
-        with tempfile.TemporaryDirectory() as tmp:
-            origin = Path(tmp) / 'origin.yml'
-            origin.write_text(yaml.safe_dump({'services': {'ipfs-reference-origin': {
-                'image': 'scratch', 'profiles': ['ipfs-reference'],
-                'networks': ['default', 'ipfs-ref-origin']}}}))
-            services = self.render(extra_files=[origin])['services']
-        self.assertEqual(set(services['ipfs-reference-origin']['networks']),
-                         {'default', 'ipfs-ref-origin'})
-        self.assertIn('ipfs-ref-origin', services['ipfs-reference-kubo']['networks'])
+        # (vidra-core params.go OriginBase), so the service name is frozen.
+        services = self.render(extra_env={'DATABASE_URL': 'postgres://vidra:app@postgres:5432/vidra',
+                                          'JWT_SECRET': 'x' * 40})['services']
+        for name in CORE:
+            with self.subTest(service=name):
+                env = services[name]['environment']
+                self.assertLessEqual(set(env), LOADER_KEYS[name])
+                self.assertIn('vidra-core:v9.9.9', services[name]['image'])
+                media = [v for v in services[name]['volumes'] if v['source'] == 'media_data']
+                self.assertEqual([v.get('read_only') for v in media], [True])
+        # The origin runs on its own login, never the application's.
+        self.assertEqual(services['ipfs-reference-origin']['environment']['DATABASE_URL'], ORIGIN_DSN)
+        self.assertNotIn('secrets', services['ipfs-reference-origin'])
+        enroll = services['ipfs-reference-enroll']
+        self.assertEqual(enroll['environment']['DATABASE_URL'], 'postgres://vidra:app@postgres:5432/vidra')
+        self.assertEqual(enroll['environment']['IPFS_REFERENCE_RPC_URL'],
+                         'http://' + services['ipfs-reference-kubo']['environment']['IPFS_REFERENCE_KUBO_RPC_IP'] + ':5001')
+        # The token file is 0600 and owned by the node's uid; the group is the
+        # image's, for a media volume the api wrote group-readable.
+        self.assertEqual(enroll['user'], '1000:10001')
+        self.assertEqual(enroll['environment']['IPFS_REFERENCE_RPC_TOKEN_FILE'],
+                         '/run/secrets/' + enroll['secrets'][0]['source'])
+
+    def test_source_build_runs_the_local_core_image(self):
+        services = self.render(extra_files=[ROOT / 'docker-compose.ipfs-reference-source.yml'],
+                               extra_env={'VIDRA_SOURCE_CORE_ID': 'abc123'})['services']
+        for name in CORE:
+            self.assertEqual(services[name]['image'], 'vidra-source.invalid/local/vidra-core:v9.9.9-abc123')
+            self.assertEqual(services[name]['pull_policy'], 'never')
 
     def test_the_open_snippet_replaces_the_closed_one(self):
         mounts = [v for v in self.render()['services']['caddy']['volumes'] if v['target'] == SNIPPET]
@@ -190,12 +237,28 @@ class RenderedProfile(unittest.TestCase):
             base = Path(tmp) / 'base.yml'
             base.write_text('services:\n  caddy:\n    image: scratch\n')
             env = {k: v for k, v in os.environ.items() if k in ('PATH', 'HOME', 'DOCKER_CONFIG')}
+            # Every OTHER required key is set: Compose reports one missing
+            # variable and which one it picks is not stable between versions.
+            env.update(IPFS_REFERENCE_ORIGIN_DATABASE_URL=ORIGIN_DSN, VIDRA_CORE_TAG='v9.9.9')
             out = subprocess.run(
                 compose_cli() + ['--project-directory', str(ROOT), '-f', str(base),
                                  '-f', str(ROOT / OVERLAY), 'config', '-q'],
                 cwd=ROOT, env=env, text=True, capture_output=True)
         self.assertNotEqual(out.returncode, 0)
         self.assertIn('IPFS_REFERENCE_RPC_TOKEN_FILE', out.stderr)
+
+    def test_missing_origin_login_refuses_to_render(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / 'base.yml'
+            base.write_text('services:\n  caddy:\n    image: scratch\nvolumes:\n  media_data: {}\n')
+            env = {k: v for k, v in os.environ.items() if k in ('PATH', 'HOME', 'DOCKER_CONFIG')}
+            env.update(IPFS_REFERENCE_RPC_TOKEN_FILE='/dev/null', VIDRA_CORE_TAG='v9.9.9')
+            out = subprocess.run(
+                compose_cli() + ['--project-directory', str(ROOT), '-f', str(base),
+                                 '-f', str(ROOT / OVERLAY), 'config', '-q'],
+                cwd=ROOT, env=env, text=True, capture_output=True)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('IPFS_REFERENCE_ORIGIN_DATABASE_URL', out.stderr)
 
 
 # A stand-in for `ipfs config`: logs its argv and applies the setting to
@@ -358,6 +421,7 @@ class ComposeChain(unittest.TestCase):
             token = Path(tmp) / 'token'
             token.write_text(TOKEN)
             values.setdefault('IPFS_REFERENCE_RPC_TOKEN_FILE', str(token))
+            values.setdefault('IPFS_REFERENCE_ORIGIN_DATABASE_URL', ORIGIN_DSN)
             env_file = Path(tmp) / 'test.env'
             env_file.write_text(''.join(f'{k}={v}\n' for k, v in values.items()), encoding='utf-8')
             env = {'PATH': os.environ['PATH'], 'HOME': os.environ.get('HOME', tmp),
@@ -440,6 +504,18 @@ class ComposeChain(unittest.TestCase):
     def test_unset_token_file(self):
         self.assert_finding('IPFS_REFERENCE_RPC_TOKEN_FILE', IPFS_REFERENCE_RPC_TOKEN_FILE='')
 
+    def test_unset_origin_login(self):
+        self.assert_finding('IPFS_REFERENCE_ORIGIN_DATABASE_URL', IPFS_REFERENCE_ORIGIN_DATABASE_URL='')
+
+    def test_source_build_adds_the_local_image_overlay_after_the_profile(self):
+        source = 'docker-compose.ipfs-reference-source.yml'
+        on = self.chain(PUBLIC_BASE_URL='https://example.com', IPFS_REFERENCE_ENABLED='true',
+                        VIDRA_SOURCE_BUILD='true').stdout.splitlines()
+        self.assertLess(on.index(OVERLAY), on.index(source))
+        for values in ({'IPFS_REFERENCE_ENABLED': 'true'}, {'VIDRA_SOURCE_BUILD': 'true'}):
+            off = self.chain(PUBLIC_BASE_URL='https://example.com', **values)
+            self.assertNotIn(source, off.stdout.splitlines(), values)
+
     def test_token_file_not_visible_only_warns(self):
         # Not proof it is missing (the deploy user may not see a root-owned
         # directory), so never a refusal, in either mode.
@@ -460,7 +536,8 @@ class ComposeChain(unittest.TestCase):
             token.write_text(TOKEN)
             env_file = tmp / 'test.env'
             env_file.write_text(f'PUBLIC_BASE_URL=https://example.com\nIPFS_REFERENCE_ENABLED=true\n'
-                                f'IPFS_GATEWAY_URL=https://example.com\nIPFS_REFERENCE_RPC_TOKEN_FILE={token}\n')
+                                f'IPFS_GATEWAY_URL=https://example.com\nIPFS_REFERENCE_RPC_TOKEN_FILE={token}\n'
+                                f'IPFS_REFERENCE_ORIGIN_DATABASE_URL={ORIGIN_DSN}\n')
             (tmp / 'bin').mkdir()
             docker = tmp / 'bin' / 'docker'
             docker.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$DOCKER_ARGV"\n')
