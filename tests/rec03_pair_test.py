@@ -207,7 +207,8 @@ class SQLShapes(Refusals, unittest.TestCase):
                     'ALTER TABLE IF EXISTS t ADD COLUMN c INT;', 'alter table if exists t add column c int;',
                     'ALTER TABLE t ADD c INT;', 'ALTER TABLE t ADD COLUMN "c" INT;', 'ALTER TABLE public.t ADD COLUMN c INT;',
                     'ALTER TABLE t DROP COLUMN x, ADD COLUMN c INT;',
-                    'ALTER TABLE t ADD CONSTRAINT t_check CHECK (c > 0) NOT VALID;', 'CREATE INDEX t_idx ON t (c);',
+                    'ALTER TABLE t ADD CONSTRAINT t_check CHECK (c > 0) NOT VALID;', 'CREATE INDEX ON t (c);',
+                    'CREATE INDEX CONCURRENTLY t_idx ON t (c);', 'CREATE INDEX "t_idx" ON t (c);',
                     'CREATE UNIQUE INDEX IF NOT EXISTS t_idx ON t (c);', 'CREATE EXTENSION IF NOT EXISTS pg_trgm;',
                     'CREATE TABLE ' + 'a' * 64 + ' (id INT);', 'CREATE FUNCTION ' + 'a' * 64 + '() RETURNS INT;'):
             with self.subTest(sql=sql):
@@ -235,6 +236,16 @@ class SQLShapes(Refusals, unittest.TestCase):
         self.assertEqual(pair.injection("SELECT 'a;b'; /* c; */ CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1';"),
                          self.FUNCTION)
         self.assertEqual(pair.injection('ALTER TABLE x ADD COLUMN y VARCHAR(8); ALTER TABLE t ADD COLUMN c INT;'), self.COLUMN)
+
+    def test_an_index_only_migration_clashes_on_a_table_of_the_index_name(self):
+        for sql in ('CREATE INDEX t_idx ON t (c);', 'create unique index\n t_idx\n on t (c) where c > 0;',
+                    'CREATE INDEX t_idx ON t USING gin (c); CREATE INDEX later_idx ON t (d);',
+                    'DROP INDEX old_idx; CREATE INDEX old_idx ON t (c); CREATE INDEX t_idx ON t (c);'):
+            with self.subTest(sql=sql):
+                found = pair.injection(sql)
+                self.assertEqual(found, {'REC03_INJECT': 'table', 'REC03_INJECT_TABLE': 't_idx'})
+                self.assertRegex('relation "t_idx" already exists', pair.conflict(found))
+        self.refused(pair.NOT_INJECTABLE, pair.injection, 'DROP INDEX t_idx; CREATE INDEX t_idx ON t (c);')
 
     def test_check_constraint_selection_and_recovery(self):
         sql = """ALTER TABLE t DROP CONSTRAINT old_policy,

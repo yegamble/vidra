@@ -355,7 +355,7 @@ class Preflight(unittest.TestCase):
                 self.assertEqual((verdict['failure'], verdict['pair']), ('existing deployment refused', [case.old, case.new]))
 
     def test_a_migration_with_nothing_to_clash_on_is_refused_not_downgraded(self):
-        for sql, reason in ((b'CREATE INDEX videos_x_idx ON videos (title);', 'first pending migration has no injectable statement'),
+        for sql, reason in ((b'DROP INDEX videos_x_idx;', 'first pending migration has no injectable statement'),
                             (b'CREATE TABLE IF NOT EXISTS user_consents (id UUID);', 'first pending migration has no injectable statement'),
                             (b'', 'first pending migration has no injectable statement'),
                             (b'-- ' + b'x' * runner.MIGRATION_LIMIT, 'first pending migration too large'),
