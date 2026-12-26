@@ -719,6 +719,37 @@ Rarer words were quicker from the fallback (25 ms against 134 ms for a word in 1
 - **Tradeoff:** if vidra-search hangs without refusing connections, up to 20 calls of
   each kind wait out their timeout instead of 5. The health probe also notices.
 
+### C21 — vidra-search: misspelt words rejected by the title index
+
+[yegamble/vidra-search#131](https://github.com/yegamble/vidra-search/pull/131). A
+misspelt word made search and suggestions read every title containing most of it
+(66,667 of 2M for "sunsett") and reject nearly all. A title much longer or shorter
+than the query cannot be similar enough, so the title index now also holds each
+title's trigram count and rejects those itself. Results are unchanged.
+
+Median of 3, straight to vidra-search, warm, 2M videos:
+
+| | suggestions before | after | search before | after |
+|---|---:|---:|---:|---:|
+| sunsett | 261 ms | 30 ms | 296 ms | 90 ms |
+| quoka | 684 ms | 38 ms | 671 ms | 106 ms |
+| acustic | 187 ms | 22 ms | 273 ms | 27 ms |
+| restoratoin | 598 ms | 163 ms | 548 ms | 306 ms |
+| sunset lanch | 888 ms | 502 ms | 511 ms | 516 ms |
+| morning cofee rutine | 405 ms | 409 ms | 411 ms | 400 ms |
+
+- **Correction:** the time limit was not the main reason a misspelt word shows no
+  suggestions. Whole titles are compared with the word, and a title of several
+  words is rarely similar enough: five of these six find nothing at any speed.
+- **Cost:** migration 0028 replaces the title index (145 MB, was 152 MB). Updates cost
+  the same. Building it blocks writes to the search index for 22 s at 2M.
+- **Tried and dropped:** `generate_series` for the possible counts (it kept the
+  search out of parallel workers: 527 to 1,113 ms for "sunset lanch"); the same check
+  for long queries (15 to 20% slower, as nearly any title qualifies).
+- **Remaining:** misspelt phrases still pass the 250 ms suggestion limit. Comparing
+  with single words instead of titles would find "sunset" for "sunsett"; in a trial
+  over 500,000 words it took under 1 ms. It would change results, so it is not built.
+
 ## Combined result (baseline binary vs C1 + C3–C7, one session)
 
 Both binaries on the same database (migrations 0209/0210 applied, so the
