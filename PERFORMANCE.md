@@ -750,6 +750,32 @@ Median of 3, straight to vidra-search, warm, 2M videos:
   with single words instead of titles would find "sunset" for "sunsett"; in a trial
   over 500,000 words it took under 1 ms. It would change results, so it is not built.
 
+### C22 — vidra-search: misspelt words are corrected
+
+[yegamble/vidra-search#132](https://github.com/yegamble/vidra-search/pull/132).
+**Changes results, approved by the owner.** C21 made misspelt words fast, but most
+still suggested nothing. When nothing starts with what was typed, each misspelt word
+is now replaced by the closest word used in titles, and titles starting with the
+result are suggested. Anything that matches as typed is unaffected; so is search.
+
+Median of 5, straight to vidra-search, warm, 2M videos:
+
+| | before | after |
+|---|---:|---:|
+| sunsett | 30 ms, nothing | 6 ms, 10 titles |
+| sunset lanch | 513 ms, 10 titles | 4 ms, 10 titles |
+| restoratoin (no such word in this data) | 169 ms, nothing | 167 ms, nothing |
+| sunset | 3.8 ms | 3.0 ms |
+
+Through vidra-core, "sunsett" went from nothing after 250 ms to 10 titles in 11 ms.
+
+- **Cost:** a job lists the words every 15 minutes: 4.5 s at 2M, from the split words
+  the search index already holds. Splitting the titles again took 17 s. The test
+  titles use only 109 words; with 470,000 the list takes 55 MB and a correction adds
+  at most about 2 ms.
+- **Remaining:** a word with no close match still takes as long as in C21. Search
+  itself does not correct words.
+
 ## Combined result (baseline binary vs C1 + C3–C7, one session)
 
 Both binaries on the same database (migrations 0209/0210 applied, so the
