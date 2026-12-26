@@ -336,8 +336,8 @@ source** (the published images could not be pulled there), driven by
   the pin stays, and the blocks the node stores itself stay readable. The 0.7
   warning therefore still stands for every released core: **security, needs
   owner attention before `/ipfs/*` is opened on any instance.** The fix
-  (vidra-core #64 and #65: read the node's own block instead) is not merged
-  or released at the time of writing. With it, in the same lab, the row ended
+  (vidra-core #64 and #65: read the node's own block instead) was merged to
+  vidra-core `main` on 2026-12-26 and is in no release. With it, in the same lab, the row ended
   `withdrawn` on the next pass and none of the 36 blocks was readable.
 - **So the profile cannot be turned on yet.** `MIN_IPFS_REFERENCE_CORE_TAG`
   is empty, which `deploy.sh` and `rollback.sh` now read as "no release can

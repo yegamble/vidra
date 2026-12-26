@@ -196,7 +196,7 @@ PY
 # a real node (tests/ipfs-reference-smoke.mjs, core v0.7.58, Kubo 0.43.2) that
 # code enrols and serves a video correctly and then cannot withdraw it. A video
 # made private stays partly readable at /ipfs/* for good. The fix (vidra-core
-# #64 and #65) is in no release yet. A guessed tag here would pass a deploy
+# #64 and #65, merged 2026-12-26) is in no release yet. A guessed tag here would pass a deploy
 # on a version nobody built, so: set this to the first release cut AFTER that
 # fix, in the change that records the release, and never lower it afterwards.
 # Read by deploy.sh's require_ipfs_reference_core and rollback.sh's
