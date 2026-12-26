@@ -764,7 +764,7 @@ Median of 5, straight to vidra-search, warm, 2M videos:
 |---|---:|---:|
 | sunsett | 30 ms, nothing | 6 ms, 10 titles |
 | sunset lanch | 513 ms, 10 titles | 4 ms, 10 titles |
-| restoratoin (no such word in this data) | 169 ms, nothing | 167 ms, nothing |
+| restoratoin (no title starts with "restoration") | 169 ms, nothing | 167 ms, nothing |
 | sunset | 3.8 ms | 3.0 ms |
 
 Through vidra-core, "sunsett" went from nothing after 250 ms to 10 titles in 11 ms.
@@ -773,8 +773,39 @@ Through vidra-core, "sunsett" went from nothing after 250 ms to 10 titles in 11 
   the search index already holds. Splitting the titles again took 17 s. The test
   titles use only 109 words; with 470,000 the list takes 55 MB and a correction adds
   at most about 2 ms.
-- **Remaining:** a word with no close match still takes as long as in C21. Search
-  itself does not correct words.
+- **Remaining:** a word with no close match still takes as long as in C21. Only titles
+  that *start* with the corrected words are suggested.
+- **Correction:** this first said "restoration" was not in the data. It is, but no
+  title starts with it.
+
+### C23 — searches for misspelt words are corrected
+
+yegamble/vidra-search#133, yegamble/vidra-core#59 and #60, yegamble/vidra-user#68.
+**Changes results, approved by the owner.** A search that matches nothing is answered
+for its misspelt words corrected, by the rules of C22, and the page says so.
+
+Straight to vidra-search, warm, 2M videos, simple mode, median of 6:
+
+| | correct spelling | misspelt |
+|---|---:|---:|
+| sunset / sunsett | 280 ms | 264 ms |
+| restoration / restoratoin | 347 ms | 438 ms |
+| coffee / cofee | 251 ms | 260 ms |
+
+Before, the misspelt searches found nothing. Through vidra-core "sunsett" now takes
+about 220 ms.
+
+- **Tried and dropped:** searching for the correction only after the typed words had
+  failed. "restoratoin" then took about 900 ms, over the 800 ms vidra-core waits. Both
+  now run at once, and the correction is cancelled if the typed words match.
+- **Cost:** one small lookup per search, and a second search for a query with a
+  misspelt word that matches anyway.
+- **Also fixed:** a mistake many viewers had searched for switched off the correction in
+  suggestions; and vidra-core could report 0 results above a full page, as it counts
+  exact phrases only. It now reports at least what is listed.
+- **Remaining:** right after a restart, with a cold database, a corrected search can
+  still pass 800 ms and find nothing. "sunset lanch" (0.6 s) is slow but not corrected:
+  it matches similar titles as typed.
 
 ## Combined result (baseline binary vs C1 + C3–C7, one session)
 
