@@ -237,6 +237,9 @@ class RenderedProfile(unittest.TestCase):
             base = Path(tmp) / 'base.yml'
             base.write_text('services:\n  caddy:\n    image: scratch\n')
             env = {k: v for k, v in os.environ.items() if k in ('PATH', 'HOME', 'DOCKER_CONFIG')}
+            # Every OTHER required key is set: Compose reports one missing
+            # variable and which one it picks is not stable between versions.
+            env.update(IPFS_REFERENCE_ORIGIN_DATABASE_URL=ORIGIN_DSN, VIDRA_CORE_TAG='v9.9.9')
             out = subprocess.run(
                 compose_cli() + ['--project-directory', str(ROOT), '-f', str(base),
                                  '-f', str(ROOT / OVERLAY), 'config', '-q'],
