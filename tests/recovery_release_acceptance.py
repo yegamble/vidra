@@ -260,18 +260,25 @@ CATALOGUE = {
     'ipfs_reference_objects': (200, ()),
     'ipfs_reference_budget_days': (200, ()),
     # 0201. The hold-back clock, owned by a trigger on videos: it moves only
-    # when a video's privacy or state does, never unattended. A lost row is a
-    # public video that is never offered for enrolment until it changes again.
+    # when a video's privacy or state does. Workers change state unattended (a
+    # finished transcode, a scheduled publish), so hold videos still across the
+    # comparison. A lost row is a public video that is never offered for
+    # enrolment until it changes again.
     'video_public_since': (201, ()),
     # 0206. The enroller's fencing token, one row. Only a new lock holder bumps
     # it, so it is still while no enroller runs (see 0200 above).
     'ipfs_reference_enroll_epoch': (206, ()),
+    # 0207. Restoring the enrollment archive alone loses messages received
+    # since enrollment. Compare both encrypted payloads with writers quiet.
+    'e2ee_recovery': (207, ()),
+    'e2ee_recovery_items': (207, ()),
 }
 
 # BYTEA is hex-encoded by to_jsonb. Aggregating a 512MiB frozen snapshot can
 # therefore exceed PostgreSQL's 1GiB text limit. Hash each COMPLETE row first,
 # then aggregate its bounded digest; no payload or column is omitted.
-DIGEST_ROW_TABLES = {'search_catalog_snapshots', 'search_catalog_pages'}
+DIGEST_ROW_TABLES = {'search_catalog_snapshots', 'search_catalog_pages',
+                     'e2ee_recovery', 'e2ee_recovery_items'}
 
 # Columns holding a credential sealed under the MFA KEK chain (mail/OIDC) or
 # FEDERATION_KEY_KEK (actor keys in production), as
@@ -374,7 +381,7 @@ TABLES_ADDED = {
     195: ('retained_upload_recoveries',),  # Retained original, creator, visibility and rescan outcome.
     196: (),  # Changes the purpose and filename checks on existing upload sessions.
     197: (),  # Adds an ordering flag and a pending-row index to the existing search outbox.
-    # 0198-0206 read at core 6fe8e233 (v0.7.45). This records SQL review, not a
+    # 0198-0206 read at core 6fe8e233 (v0.7.46). This records SQL review, not a
     # recovery drill.
     198: ('user_self_deactivations',),
     199: (),  # Widens the QoE delivery-source CHECK with 'ipfs-verified'.
@@ -385,6 +392,9 @@ TABLES_ADDED = {
     204: (),  # Adds the origin's add-only budget function and narrows the 0203 grants.
     205: (),  # Widens the process-heartbeat role CHECK with 'ipfs-reference-enroll'.
     206: ('ipfs_reference_enroll_epoch',),
+    # 0207-0208 reviewed at core 29e923fd (v0.7.51).
+    207: ('e2ee_recovery', 'e2ee_recovery_items'),
+    208: (),  # Adds s3_upload_id and s3_checksum to existing upload_sessions.
 }
 CATALOGUE_AUDITED_THROUGH = max(TABLES_ADDED)
 # Receiver authority is not disposable inbox/cache state. Compare whole rows:
@@ -397,7 +407,7 @@ SEARCH_TABLES_ADDED = {
     21: (),  # Adds the bounded canonical-byte ledger to catalog_snapshots.
 }
 SEARCH_AUDITED_THROUGH = max(SEARCH_TABLES_ADDED)
-IDENTIFIER = re.compile(r'[a-z_]+')
+IDENTIFIER = re.compile(r'[a-z_][a-z0-9_]*')
 
 
 def load_candidate(baseline):
@@ -597,7 +607,7 @@ def missing_tables(expected, present):
     return sorted(set(expected) - set(present))
 
 
-PRESENT_ROW = re.compile(r'[a-z_]+\.[a-z_]+')
+PRESENT_ROW = re.compile(rf'{IDENTIFIER.pattern}\.{IDENTIFIER.pattern}')
 
 
 def present_tables(output):

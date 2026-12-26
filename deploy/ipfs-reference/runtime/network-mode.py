@@ -18,7 +18,7 @@ NATIVE = Path("/etc/vidra-native-reference")
 BACKUP = APP / "node.offline.json"
 UNIT = "vidra-reference-node.service"
 DROP = Path("/etc/systemd/system") / (UNIT + ".d") / "10-synthetic-network.conf"
-KUBO = "/usr/local/lib/vidra-ipfs-reference/kubo-v0.43.0"
+KUBO = "/usr/local/lib/vidra-ipfs-reference/kubo-v0.43.2"
 ONLINE_V1 = f"[Service]\nExecStart=\nExecStart={KUBO} daemon --enable-gc=false\nIPAddressDeny=\nIPAddressAllow=\n"
 # The Go network stack reads route/interface information through AF_NETLINK.
 # Keep the offline unit tighter and grant the online node no Linux capabilities.

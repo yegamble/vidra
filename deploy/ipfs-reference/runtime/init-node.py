@@ -16,10 +16,10 @@ def main():
     token = sys.stdin.read().strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]{40,128}", token):
         raise SystemExit("Expected a random bearer token on stdin.")
-    kubo = "/usr/local/lib/vidra-ipfs-reference/kubo-v0.43.0"
+    kubo = "/usr/local/lib/vidra-ipfs-reference/kubo-v0.43.2"
     version = subprocess.check_output([kubo, "version"], text=True).strip()
-    if version != "ipfs version 0.43.0":
-        raise SystemExit("Expected Kubo 0.43.0.")
+    if version != "ipfs version 0.43.2":
+        raise SystemExit("Expected Kubo 0.43.2.")
     subprocess.run([kubo, "init", "--empty-repo", "--profile=server"], check=True, stdout=subprocess.DEVNULL)
     config = repo / "config"
     values = json.loads(config.read_text())

@@ -52,6 +52,7 @@ pins=(
 digest_file="docker-compose.ipfs-reference.yml"
 kubo_digests=(
   "0.43.0 sha256:63f5502f7a01b82a675e45bae81b2f5dfa90248ec4a86cd0a58c218347e1f2d2"
+  "0.43.2 sha256:31b965f24ee47e3cb3832a5e3973f5102dd643932a9621a8c2fd7dbe5a0a799b"
 )
 
 found=""      # lines of "<version> <file>:<line>"

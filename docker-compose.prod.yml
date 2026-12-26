@@ -125,7 +125,7 @@ services:
   # live_hls is deliberately NOT touched: the api only READS it, and the
   # `media`-profile rtmp server writes it as its own user.
   prep-volumes:
-    image: alpine:3.24
+    image: alpine:3.25
     profiles: ["core"]
     restart: "no"
     logging: *logging
@@ -188,8 +188,16 @@ services:
       # `CREATE EXTENSION` — see "Health & monitoring" in deploy/README.md.
       # Like jit above, this changes the command, so the deploy that first
       # carries it restarts Postgres once.
+      #
+      # pg_prewarm reloads the cache after a restart. It writes the list of
+      # cached blocks to the data directory every five minutes and at shutdown,
+      # and reads them back at start. Without it a large library starts from
+      # disk: searches pass the api's 800 ms limit and are answered by its own
+      # slower search until the cache has filled. It needs no CREATE EXTENSION.
+      # It restores at most shared_buffers, so it helps where the busy part of
+      # the database fits there.
       - "-c"
-      - "shared_preload_libraries=pg_stat_statements"
+      - "shared_preload_libraries=pg_stat_statements,pg_prewarm"
     environment:
       # Same assertion pattern as the api's JWT_SECRET below. The base file
       # deliberately declares `POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vidra}`

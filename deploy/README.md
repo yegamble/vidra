@@ -15,6 +15,7 @@ stack plus a production overlay, behind Caddy for TLS.
 | [`make-bundle.sh`](./make-bundle.sh) | **Release-time, not host-time.** Assembles `vidra-bundle_<tag>.tar.gz`: this deployment tree plus the six files a deploy needs out of vidra-core, at the same relative paths a checkout has them. Deterministic; `install.sh` unpacks it instead of cloning. |
 | [`rollback.sh`](./rollback.sh) | Rewrite the image tags, pull, restart, re-probe. |
 | [Large upload processing](./UPLOAD-NORMALIZER.md) | Verify and install the private host processor, qualify 20 GiB resumable uploads and rehearse recovery. |
+| [Direct S3 uploads](./S3-DIRECT-UPLOADS.md) | Qualify browser uploads to a private bucket and drain active sessions before rollback. |
 | [`backup.sh`](./backup.sh) | `pg_dump -Fc` → gzip → **config archive** → optional off-site → retention → success marker. |
 | [Snapshot console](./SNAPSHOT-CONSOLE.md) | Browse backup dates, create an install snapshot, preview a rollback or retire a recovery point in a private browser session. |
 | [`restore.sh`](./restore.sh) | **Destructive.** Drop, recreate, `pg_restore -j4`, migrate, re-probe. |
@@ -2318,6 +2319,18 @@ snapshot instead. If media matters more than that, the answer is
   Deliberately **not** edge-routed — `deploy/Caddyfile` proxies a root-path
   allow-list and this is not on it — so it is host-local only:
   `curl -s http://127.0.0.1:${HTTP_PORT}/schemaz`.
+- `GET /version` **is** edge-routed, and from v0.7.50 it
+  answers with every field empty when General → Branding → "Hide software name"
+  is on (the instance document's `software` block is emptied and NodeInfo reports
+  a placeholder for the same reason: the toggle used to hide the name on pages
+  while these documents went on publishing name, version and commit to anyone).
+  So an external "did the deploy land" probe that reads `/version` through the
+  edge tells you nothing on a white-labelled instance — read `/schemaz` on
+  loopback, or the admin system page. The release-acceptance and rehearsal
+  harnesses (`tests/release_acceptance.py`, `tests/peertube-release-acceptance.mjs`,
+  `tests/b2_migration_rehearsal.py`) compare the edge's `/version` to the release
+  under test; they run against a fresh host where the toggle is off, and will
+  fail with a version mismatch if pointed at one where it is on.
 - The **frontend** container has its own `/healthz` (`app/healthz/route.ts`),
   reachable only inside the container — the edge routes `/healthz` to the api. It is
   what `docker-compose.prod.yml`'s healthcheck probes, because a `/` render awaits
@@ -2360,6 +2373,11 @@ snapshot instead. If media matters more than that, the answer is
 
   Counters accumulate since the last server start or
   `SELECT pg_stat_statements_reset()`; reset before measuring a change.
+- **After a database restart:** the bundled Postgres reloads what it had cached
+  (`pg_prewarm`) and logs `autoprewarm successfully prewarmed N of M
+  previously-loaded blocks` when done. The first restart that carries the
+  setting has no saved list, so it still starts cold. An external database needs
+  `pg_prewarm` in its own `shared_preload_libraries`.
 
 ---
 

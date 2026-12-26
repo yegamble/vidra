@@ -219,6 +219,26 @@ class Verdict(PerPair):
             with self.assertRaisesRegex(runner.Failure, 'missing running image services'):
                 runner.verify_phase('install', facts, {}, '', pair, Mock(return_value=''))
 
+    def test_install_startup_errors_are_classified_without_copying_log_lines(self):
+        case = cases.CASES[0]
+        pair = drill(case)
+        for message, reason in (
+                ('Bind for 0.0.0.0:443 failed: port is already allocated', 'port conflict'),
+                ('bind: address already in use', 'port conflict'),
+                ('error mounting a volume', 'mount failure'),
+                ('network connection: no space left on device', 'disk full'),
+                ('dependency failed to start: unhealthy', 'dependency failed'),
+                ('[deploy] ===== 5/6 reload Caddy =====', 'edge reload failed'),
+                ('[deploy] ===== 6/6 health probes =====', 'health probes failed'),
+                ('[deploy] ===== 4/6 start =====', 'service startup failed'),
+                ('[deploy] ===== 2/6 pull images =====', 'unexpected command exit')):
+            with self.subTest(message=message), self.assertRaises(runner.Failure) as exc:
+                runner.verify('install', {'install_exit': '1'}, {}, message + ' private-canary', pair)
+            self.assertEqual(str(exc.exception), reason)
+        # A diagnostic substring does not turn a successful install into a failure.
+        facts = {'install_exit': '0', 'probe': runner.PROBE, 'ledger': case.ledger_old, 'images': case.images_old}
+        self.assertEqual(runner.verify('install', facts, {}, 'bind: address already in use', pair)['status'], 'PASS')
+
     def test_failure_diagnostics_export_only_finite_values(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

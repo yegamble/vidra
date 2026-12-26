@@ -547,6 +547,19 @@ docker exec -i "$PG_CID" createdb -U "$PGUSER" -O "$PGUSER" "$PGDB"
 # Not pre-creating the role: init-reader.py refuses a role it did not create
 # with its escrowed password, so a placeholder would block re-provisioning it.
 #
+# ONE role is the exception, because a migration owns it, not an operator
+# script: vidra-core 0203 creates the group role vidra_ipfs_reference_origin
+# (NOLOGIN NOINHERIT, no password) and grants it what the reference origin
+# reads. A dump at schema 203+ carries those grants but not the role, and the
+# migrators are a no-op on a dump already at HEAD, so nothing downstream would
+# ever put them back: the origin's login role would join a group that holds
+# nothing and fail closed, with only the generic WARNING below to say why.
+# So when the archive grants to that role and the cluster lacks it, it is
+# created here exactly as 0203 creates it, before the privileges are replayed.
+# An existing role of that name is left alone. If the restoring user may not
+# create roles this only warns, as 0203 does, and the grants are then reported
+# missing by the pass below.
+#
 # Exactly one error class is tolerated — `role "X" does not exist` — and it is
 # named in a WARNING. Any other error, or psql failing outright, stops here
 # with api, search and frontend still stopped.
@@ -566,12 +579,30 @@ log "restoring with ${JOBS} parallel jobs (privileges in a second pass)"
 docker exec -i "$PG_CID" pg_restore -U "$PGUSER" -d "$PGDB" -j "$JOBS" --no-acl "$CONTAINER_TMP"
 
 CONTAINER_ACL="${CONTAINER_TMP}.acl"
+ORIGIN_GROUP_ROLE=vidra_ipfs_reference_origin
 acl_toc="$(docker exec -i "$PG_CID" pg_restore -l "$CONTAINER_TMP")" \
   || die "could not list the archive's privileges after restoring its data. The database is reloaded WITHOUT its GRANTs; migrations have not run and api, search and frontend are stopped."
 acl_toc="$(printf '%s\n' "$acl_toc" | grep -E '^[0-9]+; [0-9]+ [0-9]+ (ACL|DEFAULT ACL) ' || true)"
 if [ -n "$acl_toc" ]; then
   log "restoring privileges"
   printf '%s\n' "$acl_toc" | docker exec -i "$PG_CID" sh -c 'cat > "$1"' sh "$CONTAINER_ACL"
+  origin_grants="$(docker exec "$PG_CID" pg_restore -L "$CONTAINER_ACL" -f - "$CONTAINER_TMP" </dev/null \
+    | grep -cE " TO ${ORIGIN_GROUP_ROLE}( WITH GRANT OPTION)?;\$" || true)"
+  if [ "${origin_grants:-0}" -gt 0 ]; then
+    log "the archive grants to ${ORIGIN_GROUP_ROLE}; making sure that group role exists"
+    docker exec "$PG_CID" psql -X -q -v ON_ERROR_STOP=1 -U "$PGUSER" -d "$PGDB" -c "
+DO \$restore\$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${ORIGIN_GROUP_ROLE}') THEN
+    BEGIN
+      CREATE ROLE ${ORIGIN_GROUP_ROLE} NOLOGIN NOINHERIT;
+    EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
+    END;
+  END IF;
+END
+\$restore\$;" </dev/null >/dev/null \
+      || printf '[restore] WARNING: could not create the group role %s (does POSTGRES_USER lack CREATEROLE?). Its grants will be reported missing below; create it NOLOGIN NOINHERIT and re-grant it (vidra-core docs/operations.md, \"Reference origin\").\n' "$ORIGIN_GROUP_ROLE" >&2
+  fi
   acl_rc=0
   acl_err="$( { docker exec -i "$PG_CID" pg_restore -L "$CONTAINER_ACL" -f - "$CONTAINER_TMP" \
     | docker exec -i -e PGOPTIONS='-c lc_messages=C' "$PG_CID" \

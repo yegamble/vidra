@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "status": "PASS",
+  "tag": "v0.7.56",
+  "platform": "linux/amd64",
+  "created_at": "2026-12-23T01:18:29.084517+00:00",
+  "repositories": {
+    "vidra": {
+      "remote": "https://github.com/yegamble/vidra.git",
+      "tag": "v0.7.56",
+      "tag_source": "--tag",
+      "revision": "178bbad4ecabdd24cf11cee4829785141aec1e0a"
+    },
+    "vidra-core": {
+      "remote": "https://github.com/yegamble/vidra-core.git",
+      "tag": "v0.7.56",
+      "tag_source": "--tag",
+      "revision": "68617c73c08fb27834588adb66be80ec86aafc2e"
+    },
+    "vidra-user": {
+      "remote": "https://github.com/yegamble/vidra-user.git",
+      "tag": "v0.7.56",
+      "tag_source": "--tag",
+      "revision": "e8f7bb14209de37a021f6236dd23284f98e72a59"
+    },
+    "vidra-search": {
+      "remote": "https://github.com/yegamble/vidra-search.git",
+      "tag": "v0.7.52",
+      "tag_source": "--component-tag",
+      "revision": "022a68ce4c11ae21630dfca615c276f1b5b52ecf"
+    }
+  },
+  "images": {
+    "vidra-core": {
+      "digest": "sha256:4772011687263f078847b876954c71c16b0dd1881b2e39018ed63b40cf12424f",
+      "reference": "ghcr.io/yegamble/vidra-core@sha256:4772011687263f078847b876954c71c16b0dd1881b2e39018ed63b40cf12424f",
+      "platform": "linux/amd64",
+      "revision": "68617c73c08fb27834588adb66be80ec86aafc2e"
+    },
+    "vidra-user": {
+      "digest": "sha256:f0420930cc855f6d4e83b9ac66b5f309c56234995c442c75d408ab622f2fc1d9",
+      "reference": "ghcr.io/yegamble/vidra-user@sha256:f0420930cc855f6d4e83b9ac66b5f309c56234995c442c75d408ab622f2fc1d9",
+      "platform": "linux/amd64",
+      "revision": "e8f7bb14209de37a021f6236dd23284f98e72a59"
+    },
+    "vidra-search": {
+      "digest": "sha256:3db26a1c5f2b17cb62fd9990bcccd893c7b49b4f0be3a308423063233c9f3980",
+      "reference": "ghcr.io/yegamble/vidra-search@sha256:3db26a1c5f2b17cb62fd9990bcccd893c7b49b4f0be3a308423063233c9f3980",
+      "platform": "linux/amd64",
+      "revision": "022a68ce4c11ae21630dfca615c276f1b5b52ecf"
+    }
+  },
+  "assets": {
+    "SHA256SUMS": {
+      "url": "https://github.com/yegamble/vidra-core/releases/download/v0.7.56/SHA256SUMS",
+      "sha256": "04117b7ab68adf76e02ae4c7af6aa7d1d83474c13c6c27cd50aeb251e8e5c16d"
+    },
+    "vidra-bundle_v0.7.56.tar.gz": {
+      "url": "https://github.com/yegamble/vidra-core/releases/download/v0.7.56/vidra-bundle_v0.7.56.tar.gz",
+      "sha256": "afef16108c49abeeb69c5aa9df86b176250eb504c068f67ed64cf83be8e01e28"
+    },
+    "vidra_v0.7.56_linux_amd64": {
+      "url": "https://github.com/yegamble/vidra-core/releases/download/v0.7.56/vidra_v0.7.56_linux_amd64",
+      "sha256": "943a71a8872ee097e432afb80a035633ae338856c6aeaca0f011f610e21ba4cd"
+    }
+  },
+  "checks": {
+    "assets": "PASS",
+    "paths": "PASS",
+    "generated_types": "PASS",
+    "resolver_skew_rejected": "PASS"
+  },
+  "verifier_sha256": "fe178d34591bf6e9266e7ac2b33f4325cb6fc2ce2022c9d3ecf9dd0946e90d6d",
+  "tools": {
+    "node": "v26.12.0",
+    "npm": "11.20.0",
+    "buildx": "github.com/docker/buildx v0.38.1 0dbe87f36ed472fe36b6796c3f70b4210a731fc5"
+  },
+  "upload_normalizer_files": {
+    "deploy/upload-normalizer.py": "3500bc3286025e692c55fe561aa574673c54f2a4e15b45712281463170629611",
+    "deploy/vidra-upload-normalizer.socket": "e6f56b69bf3ccd0ad63baa605991d958d70ee5ee384c03116f6d2b85408f1137",
+    "deploy/vidra-upload-normalizer@.service": "e806688c7b127e3e7e719802a725934d1bd8d7e2af699457a42e945f5ec87b72",
+    "docker-compose.processed-uploads.yml": "2ff72bdb5696b9f2ec14bf0589198bca9423c025e96bc3a1c35e11b436b98eac"
+  }
+}

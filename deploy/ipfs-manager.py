@@ -22,7 +22,7 @@ import threading
 import time
 import uuid
 
-IMAGE = 'ipfs/kubo:v0.43.0'
+IMAGE = 'ipfs/kubo:v0.43.2'
 # Never inherit a root user's remote Docker context or caller-selected daemon.
 DOCKER_ENV = {'PATH':'/usr/local/bin:/usr/bin:/bin', 'DOCKER_HOST':'unix:///var/run/docker.sock'}
 SOCKET = Path('/run/vidra-ipfs-control/manager.sock')

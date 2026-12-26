@@ -1,0 +1,48 @@
+Name:      ghcr.io/yegamble/vidra-core:v0.7.49
+MediaType: application/vnd.oci.image.index.v1+json
+Digest:    sha256:a6404d8a3b0a3dfc993deed098c2472f3b9ad5db1589940bdaaa6f61afb1869c
+           
+Manifests: 
+  Name:        ghcr.io/yegamble/vidra-core:v0.7.49@sha256:d1a949e96405a2890b590b602df13a9d00f0544fca82148327bf358e631f9b1e
+  MediaType:   application/vnd.oci.image.manifest.v1+json
+  Platform:    linux/amd64
+               
+  Name:        ghcr.io/yegamble/vidra-core:v0.7.49@sha256:a0887e10fb4c835b5d8c58edc17ad760bee1d6a54af9815d9346755b852b8af1
+  MediaType:   application/vnd.oci.image.manifest.v1+json
+  Platform:    unknown/unknown
+  Annotations: 
+    vnd.docker.reference.digest: sha256:d1a949e96405a2890b590b602df13a9d00f0544fca82148327bf358e631f9b1e
+    vnd.docker.reference.type:   attestation-manifest
+
+Name:      ghcr.io/yegamble/vidra-user:v0.7.49
+MediaType: application/vnd.oci.image.index.v1+json
+Digest:    sha256:ab117a5a9f6cc8403b0de8680131c3e2d311d7c0b33055673a44ca346dff26a2
+           
+Manifests: 
+  Name:        ghcr.io/yegamble/vidra-user:v0.7.49@sha256:dbcd7ba25be35c6fd6b8075aa2022d7d07fd269f2b8fe49102871c4d39d6f0e7
+  MediaType:   application/vnd.oci.image.manifest.v1+json
+  Platform:    linux/amd64
+               
+  Name:        ghcr.io/yegamble/vidra-user:v0.7.49@sha256:50494d67f75a5c13c1701fa5d69330590a0f10c8eab3e1db3e841038ff4049a4
+  MediaType:   application/vnd.oci.image.manifest.v1+json
+  Platform:    unknown/unknown
+  Annotations: 
+    vnd.docker.reference.digest: sha256:dbcd7ba25be35c6fd6b8075aa2022d7d07fd269f2b8fe49102871c4d39d6f0e7
+    vnd.docker.reference.type:   attestation-manifest
+
+Name:      ghcr.io/yegamble/vidra-search:v0.7.49
+MediaType: application/vnd.oci.image.index.v1+json
+Digest:    sha256:b1aa84778f40cfee8daf56b6ecec207c3a059f8b041a8bde4e0b123ecdb9a318
+           
+Manifests: 
+  Name:        ghcr.io/yegamble/vidra-search:v0.7.49@sha256:c9dbc9a9baa23707c48afd7c97a5864b2caaa2d15d16ea6cf53866a5118537d6
+  MediaType:   application/vnd.oci.image.manifest.v1+json
+  Platform:    linux/amd64
+               
+  Name:        ghcr.io/yegamble/vidra-search:v0.7.49@sha256:1e9b313cdb957f1e1dba950995a77c55cbc99f65d8ba22905a16493b9fd671de
+  MediaType:   application/vnd.oci.image.manifest.v1+json
+  Platform:    unknown/unknown
+  Annotations: 
+    vnd.docker.reference.digest: sha256:c9dbc9a9baa23707c48afd7c97a5864b2caaa2d15d16ea6cf53866a5118537d6
+    vnd.docker.reference.type:   attestation-manifest
+

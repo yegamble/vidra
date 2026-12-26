@@ -60,50 +60,50 @@ class KuboPinTests(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
     def test_differing_pin_fails_and_names_both_files(self):
-        self.edit('deploy/ipfs-manager.py', "ipfs/kubo:v0.43.0", "ipfs/kubo:v0.43.2")
+        self.edit('deploy/ipfs-manager.py', "ipfs/kubo:v0.43.2", "ipfs/kubo:v0.43.3")
         p = run(self.root)
         self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn('deploy/ipfs-manager.py', p.stderr)
-        self.assertIn('0.43.2', p.stderr)
+        self.assertIn('0.43.3', p.stderr)
         self.assertIn('deploy/ipfs-reference/runtime/network-mode.py', p.stderr)
-        self.assertIn('0.43.0', p.stderr)
+        self.assertIn('0.43.2', p.stderr)
 
     def test_one_of_several_occurrences_in_a_file_differing_fails(self):
         # init-node.py carries the binary path AND the `ipfs version` assertion;
         # bumping only the path must not pass on the strength of the other line.
-        self.edit('deploy/ipfs-reference/runtime/init-node.py', 'kubo-v0.43.0', 'kubo-v0.44.0')
+        self.edit('deploy/ipfs-reference/runtime/init-node.py', 'kubo-v0.43.2', 'kubo-v0.44.0')
         p = run(self.root)
         self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn('init-node.py', p.stderr)
 
     def test_missing_pin_fails(self):
         # Rewording the pin away (here, a floating tag) must not read as a pass.
-        self.edit('deploy/ipfs-manager.py', "ipfs/kubo:v0.43.0", "ipfs/kubo:latest")
+        self.edit('deploy/ipfs-manager.py', "ipfs/kubo:v0.43.2", "ipfs/kubo:latest")
         p = run(self.root)
         self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn('deploy/ipfs-manager.py', p.stderr)
 
     def test_reference_profile_image_without_digest_fails(self):
         # The Compose profile pins by digest; a tag-only image is a vanished pin.
-        self.edit('docker-compose.ipfs-reference.yml', 'v0.43.0@sha256:', 'v0.43.0 # sha256:')
+        self.edit('docker-compose.ipfs-reference.yml', 'v0.43.2@sha256:', 'v0.43.2 # sha256:')
         p = run(self.root)
         self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn('docker-compose.ipfs-reference.yml', p.stderr)
 
     def test_reference_profile_digest_not_recorded_for_its_version_fails(self):
         # A different image under the same tag: the digest must be the one
-        # recorded for 0.43.0.
-        self.edit('docker-compose.ipfs-reference.yml', '@sha256:63f5', '@sha256:0000')
+        # recorded for 0.43.2.
+        self.edit('docker-compose.ipfs-reference.yml', '@sha256:31b9', '@sha256:0000')
         p = run(self.root)
         self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn('tag and the digest name different images', p.stderr)
 
     def test_bumping_every_tag_but_not_the_digest_fails(self):
-        # All versions agree on 0.43.2, but the overlay still carries the
-        # 0.43.0 digest and no digest is recorded for 0.43.2.
+        # All versions agree on 0.43.3, but the overlay still carries the
+        # 0.43.2 digest and no digest is recorded for 0.43.3.
         for rel in PINNED:
             path = self.root / rel
-            path.write_text(path.read_text().replace('0.43.0', '0.43.2'))
+            path.write_text(path.read_text().replace('0.43.2', '0.43.3'))
         p = run(self.root)
         self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn('no digest is recorded for that version', p.stderr)
