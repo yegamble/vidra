@@ -248,6 +248,10 @@ case "$*" in
     # The OIDC-providers gate (tests/rollback_oidc_providers_test.py owns it).
     [ "${DB_ANSWERS%% *}" != err ] || { echo 'psql: error: connection to server failed' >&2; exit 2; }
     echo f ;;
+  exec*"FROM conversations WHERE kind"*)
+    # The group-conversations gate (tests/rollback_group_conversations_test.py owns it).
+    [ "${DB_ANSWERS%% *}" != err ] || { echo 'psql: error: connection to server failed' >&2; exit 2; }
+    echo f ;;
   exec*"UPDATE videos"*)
     result=$(nth "${REMAP_RESULTS:-ok}" "$(count updates)")
     case "$result" in
@@ -436,7 +440,7 @@ class RollbackPrivacyGateTests(unittest.TestCase):
                     self.assertNotIn('is not running', out)
 
                 self.reset(extra)
-                code, out = self.rollback('v0.7.7', '--allow-unchecked-privacy-tier', '--allow-unchecked-word-lists', '--allow-unchecked-comment-approval', '--allow-oidc-env-fallback', **kwargs)
+                code, out = self.rollback('v0.7.7', '--allow-unchecked-privacy-tier', '--allow-unchecked-word-lists', '--allow-unchecked-comment-approval', '--allow-oidc-env-fallback', '--allow-unchecked-group-conversations', **kwargs)
                 self.assertEqual(code, 0, out)
                 self.assertIn('WARNING: privacy-tier check NOT settled', out)
                 self.assertTrue(self.ran(' up -d'))
@@ -485,7 +489,7 @@ class RollbackPrivacyGateTests(unittest.TestCase):
 
         self.reset()
         code, out = self.rollback('v0.7.7', '--remap-internal-to-private',
-                                  '--allow-unchecked-privacy-tier', '--allow-unchecked-word-lists', '--allow-unchecked-comment-approval', '--allow-oidc-env-fallback', pg_down=True)
+                                  '--allow-unchecked-privacy-tier', '--allow-unchecked-word-lists', '--allow-unchecked-comment-approval', '--allow-oidc-env-fallback', '--allow-unchecked-group-conversations', pg_down=True)
         self.assertEqual(code, 0, out)
         self.assertIn('NOTHING was remapped', out)
         self.assertFalse(self.ran('UPDATE videos'), out)

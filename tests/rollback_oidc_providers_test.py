@@ -46,6 +46,7 @@ case "$*" in
       norel) echo 'ERROR:  relation "oidc_providers" does not exist' >&2; exit 1 ;;
     esac
     echo "$OIDC_ANSWER" ;;
+  exec*"FROM conversations WHERE kind"*) echo f ;;
   exec*"SELECT EXISTS"*) echo f ;;
 esac
 exit 0

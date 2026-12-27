@@ -58,6 +58,13 @@
 # --allow-unchecked-oidc-providers only accepts an uncheckable database or an
 # unknown target; it never accepts definite provider loss or policy fallback.
 #
+# Group conversations are protected too: a core without
+# GROUP_CONVERSATIONS_MIGRATION reads every conversation as a pair, so it lists
+# one group as a separate chat with each other member, and a reply typed into
+# one of those rows reaches the whole group. With a group in the database the
+# rollback is REFUSED until you pass --allow-groups-shown-as-pairs. A check
+# that cannot be made refuses too, unless --allow-unchecked-group-conversations.
+#
 # With IPFS_REFERENCE_ENABLED=true it also REFUSES, until you pass
 # --allow-ipfs-reference-below-floor, a core older than
 # MIN_IPFS_REFERENCE_CORE_TAG (deploy/lib.sh), or a core tag that is not
@@ -135,6 +142,11 @@ COMMENT_APPROVAL_MIGRATION="0161_comment_approval.up.sql"
 # see the OIDC-providers gate below.
 OIDC_PROVIDERS_MIGRATION="0182_oidc_providers.up.sql"
 
+# The vidra-core migration that adds group conversations (conversations.kind),
+# IDENTIFIED BY ITS FILE NAME for the same reasons as above; see the
+# group-conversations gate below.
+GROUP_CONVERSATIONS_MIGRATION="0215_group_conversations.up.sql"
+
 log() { printf '[rollback] %s\n' "$*"; }
 die() { printf '[rollback] ERROR: %s\n' "$*" >&2; exit 1; }
 
@@ -143,6 +155,7 @@ REMAP_INTERNAL=0; ALLOW_UNCHECKED_PRIVACY=0; ALLOW_UNCHECKED_WORD_LISTS=0
 ALLOW_OIDC_ENV_FALLBACK=0
 ALLOW_UNCHECKED_COMMENT_APPROVAL=0; ALLOW_UNCHECKED_OIDC_PROVIDERS=0
 ALLOW_IPFS_REFERENCE_BELOW_FLOOR=0
+ALLOW_GROUPS_AS_PAIRS=0; ALLOW_UNCHECKED_GROUPS=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --core)   CORE_TAG="${2:-}";   shift 2 ;;
@@ -155,13 +168,15 @@ while [ $# -gt 0 ]; do
     --allow-unchecked-oidc-providers) ALLOW_UNCHECKED_OIDC_PROVIDERS=1; shift ;;
     --allow-oidc-env-fallback)      ALLOW_OIDC_ENV_FALLBACK=1; shift ;;
     --allow-ipfs-reference-below-floor) ALLOW_IPFS_REFERENCE_BELOW_FLOOR=1; shift ;;
-    -h|--help) sed -n '2,66p' "$0"; exit 0 ;;
+    --allow-groups-shown-as-pairs)  ALLOW_GROUPS_AS_PAIRS=1;   shift ;;
+    --allow-unchecked-group-conversations) ALLOW_UNCHECKED_GROUPS=1; shift ;;
+    -h|--help) sed -n '2,73p' "$0"; exit 0 ;;
     -*) die "unknown option: $1" ;;
     *)  BARE_TAG="$1"; shift ;;
   esac
 done
 
-[ -n "$BARE_TAG$CORE_TAG$USER_TAG$SEARCH_TAG" ] || die "usage: $0 <tag>  |  $0 [--core T] [--user T] [--search T]   [--remap-internal-to-private] [--allow-unchecked-privacy-tier] [--allow-unchecked-word-lists] [--allow-unchecked-comment-approval] [--allow-unchecked-oidc-providers] [--allow-oidc-env-fallback] [--allow-ipfs-reference-below-floor]"
+[ -n "$BARE_TAG$CORE_TAG$USER_TAG$SEARCH_TAG" ] || die "usage: $0 <tag>  |  $0 [--core T] [--user T] [--search T]   [--remap-internal-to-private] [--allow-unchecked-privacy-tier] [--allow-unchecked-word-lists] [--allow-unchecked-comment-approval] [--allow-unchecked-oidc-providers] [--allow-oidc-env-fallback] [--allow-ipfs-reference-below-floor] [--allow-groups-shown-as-pairs] [--allow-unchecked-group-conversations]"
 [ -f "$ENV_FILE" ] || die "env file not found: $ENV_FILE"
 
 # THE BARE TAG'S PAIRING. v0.7.4 and v0.7.5 re-released vidra-core alone, so
@@ -806,6 +821,73 @@ oidc_providers_gate() {
   die "the oidc-providers check could not be made: ${PRIVACY_UNASKED}. ${target}, so this rollback is refused rather than guessed. Check by hand: ${OIDC_SQL} - if it is f, re-run with --allow-unchecked-oidc-providers. ${nothing_changed}"
 }
 oidc_providers_gate
+
+# THE GROUP-CONVERSATIONS GATE, same place, same bounded read-only psql.
+# vidra-core's GROUP_CONVERSATIONS_MIGRATION lets a conversation hold three or
+# more people. A core release without it reads every conversation as a pair: it
+# lists one group as a separate chat with EACH other member, so a reply typed
+# into the row named after one person is delivered to the whole group; only one
+# member is notified of it; and messages from someone a member has blocked are
+# shown to that member again. Nobody outside the group gains access. This
+# script never migrates down.
+#
+# Severity, as for the OIDC gate: core not being rolled, or a target that
+# carries the migration: not checked. No group (or no kind column): proceeds.
+# A group present and the target known to predate it: REFUSED unless
+# --allow-groups-shown-as-pairs. A check that cannot be made, or a target the
+# records cannot place with a group present, is refused unless
+# --allow-unchecked-group-conversations.
+GROUP_CONVERSATIONS_SQL="SELECT count(*) > 0 FROM conversations WHERE kind = 'group';"
+
+group_conversations_in_use() {
+  PG_ERR=""
+  PRIVACY_UNASKED=""
+  privacy_pg '-c default_transaction_read_only=on' "$GROUP_CONVERSATIONS_SQL" && {
+    case "$PG_OUT" in
+      t) return 0 ;;
+      f) return 1 ;;
+    esac
+    PRIVACY_UNASKED="psql answered '${PG_OUT}', which is neither t nor f"
+    return 2
+  }
+  # A database below the migration has no such column: every row is a pair.
+  case "$PG_ERR" in *'column "kind" does not exist'*) return 1 ;; esac
+  return 2
+}
+
+group_conversations_gate() {
+  local how rc=0 rows=0 target nothing_changed
+  nothing_changed="Nothing was changed: $ENV_FILE was NOT rewritten and nothing was pulled or restarted."
+  if [ -z "$CORE_TAG" ]; then
+    log "group-conversations check: core is not being rolled back — not checked"
+    return 0
+  fi
+  how="$(python3 "$REPO_ROOT/deploy/release-mapping.py" core-migration --releases "$REPO_ROOT/releases" \
+    --core "$CORE_TAG" --migration "$GROUP_CONVERSATIONS_MIGRATION")" || rc=$?
+  case "$rc" in
+    0) log "group-conversations check: core ${CORE_TAG} carries migration ${GROUP_CONVERSATIONS_MIGRATION} (${how}) — not checked"; return 0 ;;
+    4) target="core ${CORE_TAG} does not carry migration ${GROUP_CONVERSATIONS_MIGRATION} (${how})" ;;
+    *) target="core ${CORE_TAG} could not be placed relative to migration ${GROUP_CONVERSATIONS_MIGRATION} (${how:-deploy/release-mapping.py core-migration exited ${rc}}), so it is treated as not carrying it" ;;
+  esac
+  group_conversations_in_use || rows=$?
+  if [ "$rows" -eq 1 ]; then
+    log "group-conversations check: ${target}; no group conversation exists — proceeding"
+    return 0
+  fi
+  if [ "$ALLOW_UNCHECKED_GROUPS" -eq 1 ] && { [ "$rows" -ne 0 ] || [ "$rc" -ne 4 ]; }; then
+    log "WARNING: group-conversations check NOT settled: ${PRIVACY_UNASKED:-a group exists and the target could not be placed}. ${target}. --allow-unchecked-group-conversations was given, so this rollback proceeds on your word."
+    return 0
+  fi
+  if [ "$ALLOW_GROUPS_AS_PAIRS" -eq 1 ]; then
+    log "WARNING: group-conversations check: ${target}; ${PRIVACY_UNASKED:-group conversations exist}. --allow-groups-shown-as-pairs was given, so this rollback proceeds on your word: that release lists each group as a separate chat with every other member, and a reply in any of them reaches the whole group."
+    return 0
+  fi
+  if [ "$rows" -eq 0 ]; then
+    die "this app-only rollback would run ${target} against a database with group conversations. That release reads every conversation as a pair: it lists one group as a separate chat with each other member, a reply typed into the row named after one person is delivered to the whole group, only one member is notified of it, and messages from someone a member has blocked are shown to that member again. Nobody outside a group gains access. Refusing. Roll forward instead, or restore the pre-deploy dump first (deploy/README.md, 'Rollback compatibility'), or accept that behaviour until you roll forward again: re-run with --allow-groups-shown-as-pairs. ${nothing_changed}"
+  fi
+  die "the group-conversations check could not be made: ${PRIVACY_UNASKED}. ${target}, so this rollback is refused rather than guessed. Check by hand: ${GROUP_CONVERSATIONS_SQL} - if it is f, re-run with --allow-unchecked-group-conversations. ${nothing_changed}"
+}
+group_conversations_gate
 
 # A pre-0196 worker ignores the durable scan policy carried by a reconstructed
 # source's object key. It could generate unscanned media after an app-only

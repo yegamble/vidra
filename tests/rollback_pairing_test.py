@@ -32,6 +32,7 @@ case "$*" in
   exec*"FROM watched_word_lists"*) echo f ;;
   exec*"FROM comments WHERE held_for_review"*) printf 'f\\nf\\n' ;;
   exec*"FROM oidc_providers"*) echo f ;;
+  exec*"FROM conversations WHERE kind"*) echo f ;;
 esac
 exit 0
 '''

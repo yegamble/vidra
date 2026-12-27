@@ -1346,6 +1346,34 @@ version in service while these records exist. For recovery to an earlier
 point in time, restore a verified backup from before large uploads opened on
 an isolated instance and reconcile subsequent creator changes before cutover.
 
+##### Group conversations
+
+Core migration `0215_group_conversations.up.sql` lets a conversation hold three
+or more people (`conversations.kind = 'group'`). A core without it reads every
+conversation as a pair. On such a core, with a group in the database:
+
+- each member sees the group as a separate chat with **each** other member, all
+  of them the same conversation;
+- a reply typed into the row named after one person is delivered to the whole
+  group, and only one member is notified of it;
+- messages from someone a member has blocked are shown to that member again;
+- nobody can leave, add or remove a member, or mute the group.
+
+Nobody outside a group gains access to it. `rollback.sh` asks the database
+before the env file is touched (one bounded, read-only `SELECT`) and refuses
+while a group exists and the target core does not carry the migration.
+`--allow-groups-shown-as-pairs` proceeds, accepting the behaviour above until
+you roll forward again. A check that cannot be made is refused as well;
+`--allow-unchecked-group-conversations` proceeds after you have checked by hand
+(`SELECT count(*) FROM conversations WHERE kind = 'group';`), and never
+overrides a definite finding. No group, or a database below the migration,
+proceeds without a flag.
+
+```bash
+./deploy/rollback.sh v0.7.59                                  # refused while a group exists
+./deploy/rollback.sh v0.7.59 --allow-groups-shown-as-pairs    # proceeds, as described above
+```
+
 #### Release notes: accepted compat breaks
 
 Each entry is a schema change the team accepted as a break of the additive-only
