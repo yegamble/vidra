@@ -2121,8 +2121,9 @@ whatever its `config` says), so only restore archives you made yourself.
 
 With the profile on, `rollback.sh` refuses a core older than
 `MIN_IPFS_REFERENCE_CORE_TAG` (`deploy/lib.sh`) unless you pass
-`--allow-ipfs-reference-below-floor`. The floor is empty until a core release
-ships the enroller, and an empty floor is not checked.
+`--allow-ipfs-reference-below-floor`. The floor is v0.7.60, the first core
+that can remove a video from the node; an older core would leave withdrawn
+videos readable.
 
 ### S3-canonical deployments
 
@@ -2852,10 +2853,10 @@ Caddy then serves `/ipfs/*` on your site from the node: raw blocks and CAR
 files only, which the viewer's browser checks against the hash in the address.
 It is a way to check what is served. It adds no capacity and no peers.
 
-**Not usable yet.** `deploy.sh` refuses `IPFS_REFERENCE_ENABLED=true` until a
-vidra-core release that can remove a video from the node is recorded
-(`MIN_IPFS_REFERENCE_CORE_TAG` in `deploy/lib.sh`, empty in this tree). The
-steps below are for that release onward.
+**Needs vidra-core v0.7.60 or newer.** `deploy.sh` refuses
+`IPFS_REFERENCE_ENABLED=true` on an older core
+(`MIN_IPFS_REFERENCE_CORE_TAG` in `deploy/lib.sh`): v0.7.45 to v0.7.59 enrol a
+video on the node and cannot remove it again.
 
 ### Turning it on
 

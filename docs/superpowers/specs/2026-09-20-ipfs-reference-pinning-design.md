@@ -343,6 +343,10 @@ source** (the published images could not be pulled there), driven by
   is empty, which `deploy.sh` and `rollback.sh` now read as "no release can
   run it" and refuse. It is set when the first release with the fix is
   recorded. The node's RPC allowlist swapped `refs` for `block/get`.
+  *Update 2026-12-27:* v0.7.59 was cut from a commit before the fix. The floor
+  is now `v0.7.60`, which is v0.7.59 plus the fix and nothing else; it was set
+  just before that release was published, because the tree tagged v0.7.60 has
+  to carry it. Everything under "Still not proven" below is unchanged.
 - **Enrolling a video read it about four times from storage** (measured once:
   43,957,543 bytes charged to the daily budget for a 10,368,539-byte tree).
   Why was not traced. On a metered bucket the 25 GiB/day default is then
