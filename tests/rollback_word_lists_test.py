@@ -45,6 +45,7 @@ case "$*" in
     echo "$WL_ANSWER" ;;
   exec*"FROM comments WHERE held_for_review"*) printf 'f\nf\n' ;;
   exec*"FROM oidc_providers"*) echo f ;;
+  exec*"FROM conversations WHERE kind"*) echo f ;;
   exec*"SELECT EXISTS"*) echo f ;;
 esac
 exit 0

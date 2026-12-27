@@ -24,7 +24,7 @@ case "$*" in
   exec*"FROM videos WHERE comments_policy"*)
     [ "$COMMENT_ANSWER" != partial ] || { echo t; exit 0; }
     echo f ;;
-  exec*"SELECT EXISTS"*|exec*"FROM watched_word_lists"*|exec*"FROM oidc_providers"*) echo f ;;
+  exec*"SELECT EXISTS"*|exec*"FROM watched_word_lists"*|exec*"FROM oidc_providers"*|exec*"FROM conversations WHERE kind"*) echo f ;;
 esac
 exit 0
 '''
