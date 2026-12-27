@@ -188,21 +188,27 @@ PY
 
 # MIN_IPFS_REFERENCE_CORE_TAG — the first vidra-core release that can RUN the
 # reference profile: enrol a video, serve it, and take it off the node again.
-# EMPTY ON PURPOSE, and empty means "no such release exists": deploy.sh refuses
-# IPFS_REFERENCE_ENABLED=true, and rollback.sh refuses to roll an enabled
-# instance back (its override still applies).
+# deploy.sh refuses IPFS_REFERENCE_ENABLED=true on an older core, and
+# rollback.sh refuses to roll an enabled instance back below it (its override
+# still applies). Never lower it. An EMPTY value means "no such release
+# exists" and refuses every core.
 #
 # Why not v0.7.45, the first release with the enroller and origin: run against
 # a real node (tests/ipfs-reference-smoke.mjs, core v0.7.58, Kubo 0.43.2) that
 # code enrols and serves a video correctly and then cannot withdraw it. A video
-# made private stays partly readable at /ipfs/* for good. The fix (vidra-core
-# #64 and #65, merged 2026-12-26) is in no release yet. A guessed tag here would pass a deploy
-# on a version nobody built, so: set this to the first release cut AFTER that
-# fix, in the change that records the release, and never lower it afterwards.
+# made private stays partly readable at /ipfs/* for good. v0.7.59 was cut from
+# a commit before the fix and has the same defect. v0.7.60 is v0.7.59 plus the
+# fix (vidra-core #64 and #65) and nothing else.
+#
+# WHY THIS WAS SET BEFORE v0.7.60 WAS PUBLISHED: pin-release.sh moves this
+# checkout to the release's tag, and the no-git bundle is built from it, so the
+# tree tagged v0.7.60 has to carry the floor already or no instance pinned to
+# v0.7.60 could turn the profile on. Until that release exists the value only
+# refuses, which is what the empty value did.
 # Read by deploy.sh's require_ipfs_reference_core and rollback.sh's
 # ipfs_reference_floor_gate.
 # shellcheck disable=SC2034  # read by the scripts that source this file
-MIN_IPFS_REFERENCE_CORE_TAG=""
+MIN_IPFS_REFERENCE_CORE_TAG="v0.7.60"
 
 # vidra_compose_chain — build the compose invocation from the env file rather
 # than hardcoding it, so `vidra setup` can change the SHAPE of the stack

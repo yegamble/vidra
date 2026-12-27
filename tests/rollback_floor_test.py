@@ -468,8 +468,9 @@ class RollbackIpfsReferenceFloorTests(unittest.TestCase):
         self.assertLess(code.index('\nipfs_reference_floor_gate\n'),
                         code.index('env_set_key VIDRA_CORE_TAG'))
         lib = (DEPLOY / 'lib.sh').read_text()
-        self.assertRegex(lib, r'\nMIN_IPFS_REFERENCE_CORE_TAG=""\n',
-                         'no core release can withdraw from the node yet: the floor stays unset')
+        self.assertRegex(lib, r'\nMIN_IPFS_REFERENCE_CORE_TAG="v0\.7\.60"\n',
+                         'v0.7.60 is the first core that can withdraw a video from the node; '
+                         'v0.7.45 to v0.7.59 cannot, so the floor must never name one of them')
 
 
 class DeployIpfsReferenceFloorTests(unittest.TestCase):

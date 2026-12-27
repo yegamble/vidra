@@ -26,7 +26,7 @@
 # installation docker-compose.ipfs-reference-source.yml points both at the
 # local build. deploy.sh refuses the profile on a core older than
 # MIN_IPFS_REFERENCE_CORE_TAG (deploy/lib.sh): the subcommands exist from
-# v0.7.45, but no release up to v0.7.58 can withdraw a video again.
+# v0.7.45, but v0.7.60 is the first release that can withdraw a video again.
 #
 # What the profile does NOT turn on: the playback-session field. A viewer is
 # offered verified playback only when IPFS_VERIFIED_PLAYBACK=true is ALSO set
