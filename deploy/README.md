@@ -1374,6 +1374,20 @@ proceeds without a flag.
 ./deploy/rollback.sh v0.7.59 --allow-groups-shown-as-pairs    # proceeds, as described above
 ```
 
+##### Suspensions
+
+Core migration `0218_account_sanctions.up.sql` adds timed suspensions. A core
+without it does not know them. While it runs:
+
+- an account suspended with its content left up can sign in again;
+- an account suspended with its content hidden stays closed after the end date;
+- bans hold, but a ban made meanwhile gets no history entry, so its owner cannot
+  appeal it after you roll forward.
+
+`rollback.sh` counts the open suspensions and prints a WARNING; it never refuses
+for them. To keep someone out during the rollback, ban or deactivate the account
+before you start. Rolling forward again enforces suspensions that have not ended.
+
 #### Release notes: accepted compat breaks
 
 Each entry is a schema change the team accepted as a break of the additive-only

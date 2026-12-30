@@ -146,6 +146,9 @@ OIDC_PROVIDERS_MIGRATION="0182_oidc_providers.up.sql"
 # IDENTIFIED BY ITS FILE NAME for the same reasons as above; see the
 # group-conversations gate below.
 GROUP_CONVERSATIONS_MIGRATION="0215_group_conversations.up.sql"
+# The vidra-core migration that adds suspensions (account_sanctions), by file
+# name for the same reason. Used by the suspensions warning below.
+ACCOUNT_SANCTIONS_MIGRATION="0218_account_sanctions.up.sql"
 
 log() { printf '[rollback] %s\n' "$*"; }
 die() { printf '[rollback] ERROR: %s\n' "$*" >&2; exit 1; }
@@ -888,6 +891,41 @@ group_conversations_gate() {
   die "the group-conversations check could not be made: ${PRIVACY_UNASKED}. ${target}, so this rollback is refused rather than guessed. Check by hand: ${GROUP_CONVERSATIONS_SQL} - if it is f, re-run with --allow-unchecked-group-conversations. ${nothing_changed}"
 }
 group_conversations_gate
+
+# SUSPENSIONS, a warning only: it names accounts to deal with and never stops a
+# rollback. vidra-core's ACCOUNT_SANCTIONS_MIGRATION adds timed suspensions. A
+# core without it does not know them, so an account suspended with its content
+# left up can sign in again at once, and one whose content was hidden stays
+# closed past its end date. Bans hold either way (users.is_active).
+SUSPENSIONS_SQL="SELECT count(*) FILTER (WHERE NOT hide_content) || ' ' || count(*) FILTER (WHERE hide_content) FROM account_sanctions WHERE kind = 'suspension' AND lifted_at IS NULL AND ends_at > now();"
+
+suspensions_warning() {
+  local how rc=0 open_up hidden
+  [ -n "$CORE_TAG" ] || return 0
+  how="$(python3 "$REPO_ROOT/deploy/release-mapping.py" core-migration --releases "$REPO_ROOT/releases" \
+    --core "$CORE_TAG" --migration "$ACCOUNT_SANCTIONS_MIGRATION")" || rc=$?
+  [ "$rc" -ne 0 ] || return 0
+  PG_ERR=""
+  PRIVACY_UNASKED=""
+  if ! privacy_pg '-c default_transaction_read_only=on' "$SUSPENSIONS_SQL"; then
+    # A database below the migration has no such table: nobody is suspended.
+    case "$PG_ERR" in *'relation "account_sanctions" does not exist'*) return 0 ;; esac
+    log "WARNING: suspensions could not be counted (${PRIVACY_UNASKED:-no reason given}). Core ${CORE_TAG} may not enforce them (deploy/README.md, 'Suspensions')."
+    return 0
+  fi
+  case "$PG_OUT" in
+    '0 0') return 0 ;;
+    *[!0-9\ ]* | '' | ' '* | *' ' | *' '*' '*) open_up="" ;;
+    *' '*) open_up="${PG_OUT%% *}"; hidden="${PG_OUT##* }" ;;
+    *) open_up="" ;;
+  esac
+  if [ -z "$open_up" ]; then
+    log "WARNING: suspensions could not be counted (unexpected answer from psql). Core ${CORE_TAG} may not enforce them (deploy/README.md, 'Suspensions')."
+    return 0
+  fi
+  log "WARNING: core ${CORE_TAG} is not known to support suspensions (${how:-migration ${ACCOUNT_SANCTIONS_MIGRATION} not found}). While it runs, ${open_up} suspended account(s) can sign in again, and ${hidden} with hidden content stay closed after their suspension ends. Bans still hold. See deploy/README.md, 'Suspensions'."
+}
+suspensions_warning
 
 # A pre-0196 worker ignores the durable scan policy carried by a reconstructed
 # source's object key. It could generate unscanned media after an app-only
