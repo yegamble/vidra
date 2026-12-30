@@ -272,6 +272,17 @@ CATALOGUE = {
     # since enrollment. Compare both encrypted payloads with writers quiet.
     'e2ee_recovery': (207, ()),
     'e2ee_recovery_items': (207, ()),
+    # 0216. Who chose to leave a group. A lost row lets the others put that
+    # person back in; only the leave request writes it.
+    'conversation_departures': (216, ()),
+    # 0218, 0221. Warnings, suspensions, bans and staff notes. Losing a row ends
+    # a suspension early or loses the record of a ban, and sent_at decides whether
+    # its subject may read a note. The expiry worker rewrites only lifted_at, when
+    # a suspension runs out; when that suspension hid content it also reopens the
+    # users row, so keep suspensions from expiring during the comparison.
+    'account_sanctions': (218, ('lifted_at',)),
+    # 0220. What the account holder wrote and what staff answered.
+    'account_appeals': (220, ()),
 }
 
 # BYTEA is hex-encoded by to_jsonb. Aggregating a 512MiB frozen snapshot can
@@ -404,6 +415,16 @@ TABLES_ADDED = {
     211: (),  # Trigram indexes for local search.
     212: ('trending_videos',),
     213: ('popular_videos',),
+    # 0214-0221 reviewed at core 80aade0a (v0.7.60). This records SQL and
+    # core-query review, not a recovery drill.
+    214: (),  # Adds last_read_at to conversation_participants and backfills encrypted ones.
+    215: (),  # Adds group kind, title, creator and joined_at to existing conversation tables.
+    216: ('conversation_departures',),
+    217: (),  # Adds a member's own mute flag to conversation_participants.
+    218: ('account_sanctions',),
+    219: (),  # Index for leaving hidden owners out of lists.
+    220: ('account_appeals',),  # Plus notifications.appeal_id and a backfill of ban history rows.
+    221: (),  # Adds sent_at to account_sanctions.
 }
 CATALOGUE_AUDITED_THROUGH = max(TABLES_ADDED)
 # Receiver authority is not disposable inbox/cache state. Compare whole rows:
