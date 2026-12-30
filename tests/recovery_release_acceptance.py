@@ -192,8 +192,9 @@ CATALOGUE = {
     'video_playback_days': (174, ()),
     'video_playback_dims': (174, ()),
     # 0175. Lockout budgets, remembered devices and email preferences/clocks:
-    # losing them resets security decisions. Only sign-ins/admin actions write
-    # these, so a background worker cannot legitimately move their fingerprints.
+    # losing them resets security decisions. Sign-ins and admin actions write
+    # these. From 0222 the hourly clean-up also deletes a deleted account's
+    # throttles and devices, so hold it still during the comparison.
     'login_throttles': (175, ()),
     'user_known_devices': (175, ()),
     'user_security_prefs': (175, ()),
@@ -283,10 +284,10 @@ CATALOGUE = {
     'account_sanctions': (218, ('lifted_at',)),
     # 0220. What the account holder wrote and what staff answered.
     'account_appeals': (220, ()),
-    # 0222. Which accounts were used from the same device or network. Rows kept
-    # for a banned account cannot be recorded again: it can no longer sign in.
-    # Signing in moves last_seen_at, and the clean-up job adds and deletes rows,
-    # so hold both still during the comparison.
+    # 0222. Which accounts were used from the same device or network. A banned
+    # account can no longer sign in, so its address rows cannot be recorded again.
+    # Signing in or refreshing a session moves last_seen_at, and the hourly
+    # clean-up adds and deletes rows, so hold both still during the comparison.
     'account_fingerprints': (222, ()),
     # 0223. Staff decisions on whether two accounts are one person.
     'account_link_reviews': (223, ()),
