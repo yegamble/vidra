@@ -1,5 +1,5 @@
 """rollback.sh warns, and never refuses, when the target core predates timed
-suspensions (vidra-core 0218_account_sanctions) and some are in force. Same
+suspensions (vidra-core 0218_account_sanctions) and accounts are suspended or closed. Same
 stubbing approach as tests/rollback_group_conversations_test.py.
 """
 import json
@@ -38,17 +38,20 @@ class RollbackSuspensionsWarningTests(unittest.TestCase):
     def test_open_suspensions_are_counted_and_do_not_stop_the_rollback(self):
         out = self.rollback('v0.7.7', suspensions='2 13')
         self.assertIn('WARNING: core v0.7.7 is not known to support suspensions', out)
-        self.assertIn('2 suspended account(s) can sign in again, and 13 with hidden content', out)
+        self.assertIn('2 suspended account(s) can sign in again, and public videos of 13 closed account(s)', out)
 
-    def test_nothing_is_said_when_nobody_is_suspended(self):
+    def test_closed_accounts_alone_are_worth_a_warning(self):
+        self.assertIn('public videos of 4 closed account(s)', self.rollback('v0.7.7', suspensions='0 4'))
+
+    def test_nothing_is_said_when_no_account_is_affected(self):
         for answer in ('0 0', 'notable'):
             with self.subTest(answer=answer):
-                self.assertNotIn('suspen', self.rollback('v0.7.7', suspensions=answer))
+                self.assertNotIn('suspended', self.rollback('v0.7.7', suspensions=answer))
 
     def test_a_count_that_fails_or_makes_no_sense_is_said_and_proceeds(self):
-        for answer in ('err', '', 'maybe', '3', '1 2 3'):
+        for answer in ('err', '', 'maybe', '3', '1 2 3', '1 x'):
             with self.subTest(answer=answer):
-                self.assertIn('WARNING: suspensions could not be counted',
+                self.assertIn('WARNING: suspended and closed accounts could not be counted',
                               self.rollback('v0.7.7', suspensions=answer))
 
     def test_a_target_that_supports_them_or_a_web_only_rollback_is_not_asked(self):

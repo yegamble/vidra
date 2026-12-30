@@ -1374,19 +1374,37 @@ proceeds without a flag.
 ./deploy/rollback.sh v0.7.59 --allow-groups-shown-as-pairs    # proceeds, as described above
 ```
 
-##### Suspensions
+##### Suspended and closed accounts
 
-Core migration `0218_account_sanctions.up.sql` adds timed suspensions. A core
-without it does not know them. While it runs:
+Core migration `0218_account_sanctions.up.sql` adds timed suspensions, and the
+same release hides the content of closed accounts. On a core without it:
 
 - an account suspended with its content left up can sign in again;
-- an account suspended with its content hidden stays closed after the end date;
-- bans hold, but a ban made meanwhile gets no history entry, so its owner cannot
-  appeal it after you roll forward.
+- the public videos of banned, deactivated and content-hidden accounts are
+  listed and playable again, though those people still cannot sign in;
+- an account suspended with its content hidden stays closed after its end date,
+  until you roll forward;
+- a ban made meanwhile gets no history entry, so its owner cannot appeal it later.
 
-`rollback.sh` counts the open suspensions and prints a WARNING; it never refuses
-for them. To keep someone out during the rollback, ban or deactivate the account
-before you start. Rolling forward again enforces suspensions that have not ended.
+`rollback.sh` counts these accounts and prints a WARNING. It never refuses and
+does not pause, so look before you run it:
+
+```sql
+SELECT u.username, s.ends_at, s.hide_content FROM account_sanctions s
+JOIN users u ON u.id = s.user_id
+WHERE s.kind = 'suspension' AND s.lifted_at IS NULL ORDER BY s.ends_at;
+
+SELECT u.username, count(*) AS public_videos FROM users u
+JOIN channels c ON c.owner_id = u.id JOIN videos v ON v.channel_id = c.id
+WHERE NOT u.is_active AND v.privacy = 'public' AND v.state = 'published'
+GROUP BY u.username ORDER BY 2 DESC;
+```
+
+To keep a suspended person out, suspend them again with their content hidden for
+the time that remains: that also closes the account on the older core, and it
+still ends by itself once you roll forward. To keep videos off the site, block
+each one. A ban or deactivation would replace the suspension and stay in force
+after you roll forward.
 
 #### Release notes: accepted compat breaks
 
