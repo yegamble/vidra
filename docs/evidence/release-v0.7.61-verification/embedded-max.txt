@@ -1,0 +1,7 @@
+Isolated migration probes by linux/amd64 platform digest at 2026-12-30T19:24:33.230238+00:00.
+
+vidra-core@sha256:031aebdd345badab2c4875fe2acd02f74556c8a95f76a51e3b8b52a6febb0ee0 migrate embedded-max
+223
+
+vidra-search@sha256:50b975946073df8a5eb722fceee4ee01cb857110f8699c6e25df9c97480213ed migrate embedded-max
+21
