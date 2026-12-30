@@ -283,6 +283,13 @@ CATALOGUE = {
     'account_sanctions': (218, ('lifted_at',)),
     # 0220. What the account holder wrote and what staff answered.
     'account_appeals': (220, ()),
+    # 0222. Which accounts were used from the same device or network. Rows kept
+    # for a banned account cannot be recorded again: it can no longer sign in.
+    # Signing in moves last_seen_at, and the clean-up job adds and deletes rows,
+    # so hold both still during the comparison.
+    'account_fingerprints': (222, ()),
+    # 0223. Staff decisions on whether two accounts are one person.
+    'account_link_reviews': (223, ()),
 }
 
 # BYTEA is hex-encoded by to_jsonb. Aggregating a 512MiB frozen snapshot can
@@ -425,6 +432,10 @@ TABLES_ADDED = {
     219: (),  # Index for leaving hidden owners out of lists.
     220: ('account_appeals',),  # Plus notifications.appeal_id and a backfill of ban history rows.
     221: (),  # Adds sent_at to account_sanctions.
+    # 0222-0223 reviewed at core 0af9aa15 (v0.7.61). SQL and core-query review,
+    # not a recovery drill.
+    222: ('account_fingerprints',),
+    223: ('account_link_reviews',),
 }
 CATALOGUE_AUDITED_THROUGH = max(TABLES_ADDED)
 # Receiver authority is not disposable inbox/cache state. Compare whole rows:
