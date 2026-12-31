@@ -291,6 +291,11 @@ CATALOGUE = {
     'account_fingerprints': (222, ()),
     # 0223. Staff decisions on whether two accounts are one person.
     'account_link_reviews': (223, ()),
+    # 0224. What each account was reported for. A row outlives its report once the
+    # reported content is deleted, and then exists nowhere else. The hourly
+    # clean-up deletes rows and forgets who reported after 90 days, so hold it
+    # still during the comparison.
+    'account_report_records': (224, ()),
 }
 
 # BYTEA is hex-encoded by to_jsonb. Aggregating a 512MiB frozen snapshot can
@@ -437,6 +442,8 @@ TABLES_ADDED = {
     # not a recovery drill.
     222: ('account_fingerprints',),
     223: ('account_link_reviews',),
+    # 0224 reviewed the same way. It also backfills from reports, by trigger afterwards.
+    224: ('account_report_records',),
 }
 CATALOGUE_AUDITED_THROUGH = max(TABLES_ADDED)
 # Receiver authority is not disposable inbox/cache state. Compare whole rows:
