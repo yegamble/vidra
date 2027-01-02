@@ -1425,6 +1425,11 @@ finds at 3 a.m.
   vidra-core's `schema-compat` lane records the one v0.6.2 test this breaks in
   `scripts/ci/expected-prev-release-failures.txt` and clears the expectation
   automatically once N−1 carries 0142.
+- **v0.7.67 — reporting an account again (migration 0225).** v0.7.65 and older
+  binaries on a v0.7.67+ schema answer **500** to every account report, because
+  they name the unique index that 0225 replaces. Nothing else is affected, no data
+  is lost, and it ends when you roll forward. v0.7.66 works on both schemas, so
+  **deploy v0.7.66 first** and roll back no further than that.
 
 ### PostgreSQL major upgrades
 
