@@ -444,6 +444,8 @@ TABLES_ADDED = {
     223: ('account_link_reviews',),
     # 0224 reviewed the same way. It also backfills from reports, by trigger afterwards.
     224: ('account_report_records',),
+    # 0225 swaps one unique index on reports; no table, column or row changes.
+    225: (),
 }
 CATALOGUE_AUDITED_THROUGH = max(TABLES_ADDED)
 # Receiver authority is not disposable inbox/cache state. Compare whole rows:
